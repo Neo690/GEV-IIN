@@ -13,17 +13,30 @@
  * production build emit a JavaScript copy of every pack that the browser
  * never loads.
  *
+ * A pack split into many files passes no `importJson` (a literal import per
+ * file would also bundle every file as a script chunk); under Node its file
+ * is then read directly.
+ *
  * @module data/bundledJson
  */
 
 /**
  * @param {URL} url - Resolved against the calling module's `import.meta.url`.
- * @param {{signal?: AbortSignal}} [options]
+ * @param {(() => Promise<{default: any}>)|null|{signal?: AbortSignal}} [importJsonOrOptions]
+ *   The caller's literal `import('./….json', { with: { type: 'json' } })`,
+ *   used only under Node, or the options object for callers that pass no
+ *   import function.
+ * @param {{signal?: AbortSignal}} [options] - Abort signal when an import
+ *   function is supplied.
  * @returns {Promise<any>} The parsed JSON.
  */
-export async function loadBundledJson(url, { signal } = {}) {
+export async function loadBundledJson(url, importJsonOrOptions, options) {
+  const importJson =
+    typeof importJsonOrOptions === 'function' ? importJsonOrOptions : null;
+  const { signal } = (importJson ? options : importJsonOrOptions) ?? {};
   signal?.throwIfAborted();
   if (url.protocol === 'file:') {
+    if (importJson) return (await importJson()).default;
     // Node's built-in, reached without an import, so the browser build never
     // bundles or rewrites it; only Node, reading `file:` URLs, gets here. The
     // read is synchronous so the result settles as promptly as the cached

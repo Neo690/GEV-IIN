@@ -11,7 +11,7 @@ import { adsbdbProxy } from './aircraft/enrichment.js';
 import { overpassProxy } from './overpass.js';
 import { militaryInstallationsProxy } from './military-installations.js';
 import { regionalBriefProxy } from './regional/briefing.js';
-import { geocodeProxy } from './regional/place.js';
+import { geocodeProxy, NOMINATIM_CACHE_DIR } from './regional/place.js';
 import { weatherEffectsProxy } from './regional/weather-effects.js';
 import { cctvProxy } from './cctv.js';
 import { cameraAdvisoriesProxy } from './cameraAdvisories.js';
@@ -88,7 +88,7 @@ function localProviderPlugins({ realtime, gemini } = {}) {
     // clean 503 from the route itself; it costs nothing to mount.
     valyuEventsProxy(),
     regionalBriefProxy(),
-    geocodeProxy(),
+    geocodeProxy({ storageDir: NOMINATIM_CACHE_DIR }),
     weatherEffectsProxy(),
     cctv,
     // Joined to the same catalogue, and to public advisory metadata only: this
