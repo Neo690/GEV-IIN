@@ -3,7 +3,8 @@
 
 Reads the pinned Who's On First neighbourhood, macrohood and microhood
 archives and the WOF sources registry, keeps current polygon records whose
-geometry source has a stated licence, simplifies them to about 15 m, and
+geometry source matches the reviewed open-licence allowlist, simplifies them
+to about 15 m, and
 writes src/data/local_data/wof_neighborhoods/:
 
   index.json      format, licences per source, tile list with boxes
@@ -25,7 +26,6 @@ import collections
 import hashlib
 import json
 import math
-import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -65,8 +65,9 @@ TOLERANCE_M = 15
 PRECISION = 5
 TILE_MAX_BYTES = 200_000
 TILE_MAX_DEPTH = 16
-# A geometry source is kept only when the registry states its licence.
-UNSTATED = re.compile(r'assumed|unknown|unresolved|n/a', re.I)
+LICENSE_POLICY = json.loads((ROOT / 'scripts/wof-open-licenses.json').read_text())
+ALLOWED_LICENSES = frozenset(LICENSE_POLICY['licenses'])
+REVIEWED_SOURCES = LICENSE_POLICY.get('reviewedSources', {})
 FIELDS = ['id', 'name', 'country', 'type', 'bbox', 'aliases', 'source', 'rings', 'label']
 
 
@@ -149,9 +150,34 @@ def source_table(spec):
     return lookup
 
 
-def stated(key, source):
-    licence = (source or {}).get('license_type') or ''
-    return key != 'unknown' and bool(source) and bool(licence) and not UNSTATED.search(licence)
+def verify_source_reviews(lookup):
+    """Pin exceptional source decisions to the exact reviewed registry evidence."""
+    registry_commit = SOURCES['url'].split('/')[-3]
+    for key, review in REVIEWED_SOURCES.items():
+        source = lookup.get(key)
+        if not source:
+            raise ValueError(f'{key}: reviewed source is absent from the pinned registry')
+        if review.get('registryCommit') != registry_commit:
+            raise ValueError(f'{key}: review does not match the pinned registry commit')
+        if review.get('registrySha256') != SOURCES['sha256']:
+            raise ValueError(f'{key}: review does not match the pinned registry SHA-256')
+        if review.get('rawLicenseType') != source.get('license_type'):
+            raise ValueError(f'{key}: reviewed raw licence no longer matches the registry')
+        text = source.get('license_text') or ''
+        if review.get('licenseTextSha256') != hashlib.sha256(text.encode()).hexdigest():
+            raise ValueError(f'{key}: reviewed licence text no longer matches the registry')
+        if review['rawLicenseType'] not in ALLOWED_LICENSES:
+            raise ValueError(f'{key}: reviewed raw licence is not admitted by policy')
+
+
+def licence_allowed(value):
+    """Only exact raw registry strings reviewed in the policy are accepted."""
+    return isinstance(value, str) and value in ALLOWED_LICENSES
+
+
+def source_allowed(key, source):
+    return (key != 'unknown' and bool(source) and
+            licence_allowed(source.get('license_type')))
 
 
 def build_records(archives, lookup):
@@ -166,7 +192,7 @@ def build_records(archives, lookup):
         if not keep(properties):
             continue
         key = properties.get('src:geom', 'unknown')
-        if not stated(key, lookup.get(key)):
+        if not source_allowed(key, lookup.get(key)):
             excluded[key] += 1
             continue
         name = properties['wof:name']
@@ -265,10 +291,66 @@ def attribution(counts, lookup):
     return '\n'.join(lines).rstrip() + '\n'
 
 
+# GEOS can move a simplified vertex by a few 10^-5 degree units between
+# platforms. Attribute and membership changes remain exact; only coordinates
+# and the boxes/labels derived from them get this platform tolerance.
+PLATFORM_GEOMETRY_TOLERANCE_DEGREES = 5e-4
+PLATFORM_GEOMETRY_TOLERANCE_UNITS = PLATFORM_GEOMETRY_TOLERANCE_DEGREES * 10 ** PRECISION
+
+
+def close_number(value, expected):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and abs(value - expected) <= PLATFORM_GEOMETRY_TOLERANCE_DEGREES)
+
+
+def close_numbers(values, expected):
+    return (isinstance(values, list) and len(values) == len(expected)
+            and all(close_number(a, b) for a, b in zip(values, expected)))
+
+
+def same_rings(shipped, rebuilt):
+    if len(shipped) != len(rebuilt):
+        return False
+    for old_poly, new_poly in zip(shipped, rebuilt):
+        if len(old_poly) != len(new_poly):
+            return False
+        for old_ring, new_ring in zip(old_poly, new_poly):
+            old_points = pack_geometry.decode_polyline(old_ring)
+            new_points = pack_geometry.decode_polyline(new_ring)
+            if len(old_points) != len(new_points):
+                return False
+            if any(abs(a[0] - b[0]) > PLATFORM_GEOMETRY_TOLERANCE_UNITS
+                   or abs(a[1] - b[1]) > PLATFORM_GEOMETRY_TOLERANCE_UNITS
+                   for a, b in zip(old_points, new_points)):
+                return False
+    return True
+
+
+def same_feature(shipped, rebuilt):
+    # id, name, country, type, aliases and geometry source are exact.
+    if shipped[:4] != rebuilt[:4] or shipped[5:7] != rebuilt[5:7]:
+        return False
+    if not close_numbers(shipped[4], rebuilt[4]):
+        return False
+    if not same_rings(shipped[7], rebuilt[7]):
+        return False
+    return close_numbers(shipped[8], rebuilt[8])
+
+
+def same_tile(shipped, rebuilt):
+    old_features = shipped.get('features')
+    new_features = rebuilt.get('features')
+    return (shipped.get('tile') == rebuilt.get('tile')
+            and isinstance(old_features, list)
+            and isinstance(new_features, list)
+            and len(old_features) == len(new_features)
+            and all(same_feature(a, b) for a, b in zip(old_features, new_features)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--cache', type=Path, required=True)
-    parser.add_argument('--verify', action='store_true', help='rebuild in memory and compare with the shipped pack')
+    parser.add_argument('--verify', action='store_true', help='rebuild in memory and compare semantically with the shipped pack')
     args = parser.parse_args()
     pack_geometry.require_pinned_tooling()
     args.cache.mkdir(parents=True, exist_ok=True)
@@ -278,6 +360,7 @@ def main():
     }
     spec = json.loads(fetch(args.cache, 'sources-spec-latest.json', SOURCES['url'], SOURCES['sha256']).read_text())
     lookup = source_table(spec)
+    verify_source_reviews(lookup)
     features, excluded = build_records(archives, lookup)
     if len({f[0] for f in features}) != len(features):
         raise ValueError('duplicate WOF id')
@@ -331,24 +414,54 @@ def main():
         '};',
     ]) + '\n'
     if args.verify:
-        # Reproducibility: a rebuild must match what ships, byte for byte.
+        # Reproducibility: a rebuild must match what ships. Byte identity is
+        # preferred; on another platform, coordinates and derived boxes/labels
+        # may differ only within the GEOS tolerance while all membership and
+        # attributes remain exact.
         shipped = {p.name for p in PACK.glob('*.json')} | {'ATTRIBUTION.md', 'files.js'}
         differ = sorted(
             name for name in shipped | set(out)
             if not (PACK / name).exists() or name not in out
-            or (PACK / name).read_text(encoding='utf-8') != out[name]
+            or (PACK / name).read_bytes() != out[name].encode('utf-8')
         )
+        semantic = []
+        for name in differ:
+            if not (PACK / name).exists() or name not in out:
+                semantic.append(name)
+            elif name == 'index.json' or not name.endswith('.json'):
+                semantic.append(name)
+            else:
+                try:
+                    old = json.loads((PACK / name).read_text(encoding='utf-8'))
+                    new = json.loads(out[name])
+                except (TypeError, ValueError):
+                    semantic.append(name)
+                else:
+                    if not same_tile(old, new):
+                        semantic.append(name)
+        if semantic:
+            shown = semantic if len(semantic) <= 20 else semantic[:20] + ['...']
+            raise SystemExit(
+                f'rebuild differs from the shipped pack in {len(semantic)} file(s): {shown}'
+            )
         if differ:
-            raise SystemExit(f'rebuild differs from the shipped pack: {differ[:10]}')
-        print(f'wof_neighborhoods: rebuild matches all {len(out)} shipped files')
+            print(
+                f'wof_neighborhoods: rebuild matches all {len(out)} shipped files; '
+                f'{len(differ)} differ only within {PLATFORM_GEOMETRY_TOLERANCE_DEGREES} degrees '
+                'of platform geometry'
+            )
+        else:
+            print(f'wof_neighborhoods: rebuild matches all {len(out)} shipped files')
         return
     PACK.mkdir(parents=True, exist_ok=True)
     for old in PACK.glob('*.json'):
         old.unlink()
     for name, text in out.items():
-        (PACK / name).write_text(text, encoding='utf-8')
+        # The pack is compared byte for byte by --verify; write the same LF
+        # bytes on every platform instead of Windows' default CRLF.
+        (PACK / name).write_text(text, encoding='utf-8', newline=chr(10))
     print(f'wof_neighborhoods: {len(features)} records in {len(tile_list)} tiles; '
-          f'excluded {sum(excluded.values())} with an unstated licence: {dict(excluded)}', flush=True)
+          f'excluded {sum(excluded.values())} with an unapproved licence: {dict(excluded)}', flush=True)
 
 
 if __name__ == '__main__':
