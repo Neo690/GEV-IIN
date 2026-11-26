@@ -1,0 +1,9 @@
+# Sorties de compilation Gradle : jamais versionnees.
+/app/build/
+/build/
+/.gradle/
+local.properties
+
+# Paquets produits localement (l'APK publiable vit dans la release, pas ici).
+*.apk
+*.aab
