@@ -1,0 +1,4 @@
+# Sorties de compilation .NET et paquet genere : jamais versionnees.
+/bin/
+/obj/
+/dist/
