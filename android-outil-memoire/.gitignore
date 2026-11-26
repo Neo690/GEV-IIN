@@ -1,0 +1,24 @@
+# ---- Signature locale ----
+# Ne pas versionner le keystore local ni les mots de passe.
+release.keystore
+release.keystore.*
+*.jks
+*.keystore
+.keystore
+
+# Éventuels fichiers locaux de config signing
+signing.properties
+.release-signing.properties
+.env
+.env.local
+
+# ---- Sorties de compilation ----
+/.gradle/
+/.kotlin/
+/build/
+/app/build/
+local.properties
+
+# ---- Paquets produits localement ----
+*.apk
+*.aab

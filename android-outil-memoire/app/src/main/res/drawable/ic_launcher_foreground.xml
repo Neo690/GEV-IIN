@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- fond -->
+    <path
+        android:fillColor="#141E33"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z"/>
+
+    <!-- accent décoratif diagonal -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M0,72 L36,72 L0,36 Z"/>
+
+    <!-- réseau: satellites + centre -->
+    <path
+        android:strokeColor="#E6EDF7"
+        android:strokeWidth="2"
+        android:fillColor="#00000000"
+        android:pathData="M54,40 L54,56 M54,56 L54,72"/>
+
+    <path
+        android:strokeColor="#E6EDF7"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M40,56 Q54,40 68,56"/>
+
+    <path
+        android:strokeColor="#E6EDF7"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M40,72 Q54,56 68,72"/>
+
+    <!-- centre mémoire -->
+    <path
+        android:fillColor="#E6EDF7"
+        android:pathData="M54,52 m-6,0 a6,6 0 1,1 12,0 a6,6 0 1,1 -12,0"/>
+
+</vector>

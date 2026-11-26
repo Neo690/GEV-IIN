@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.outil.memoire'
+    compileSdk 34
+
+    signingConfigs {
+        // Signature auto-signée locale.
+        // Configurez-release signée localement (à renommer .jks/.keystore si besoin).
+        release {
+            storeFile file("../release.keystore")
+            storePassword System.getenv("OUTIL_MEMOIRE_RELEASE_STORE_PASSWORD") ?: ""
+            keyAlias System.getenv("OUTIL_MEMOIRE_RELEASE_KEY_ALIAS") ?: ""
+            keyPassword System.getenv("OUTIL_MEMOIRE_RELEASE_KEY_PASSWORD") ?: ""
+        }
+    }
+
+    defaultConfig {
+        applicationId 'com.outil.memoire'
+        minSdk 24
+        targetSdk 34
+        versionCode 10
+        versionName '1.0.10'
+    }
+
+    buildTypes {
+        debug {
+            // APK debug signé automatiquement, installable par adb
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
