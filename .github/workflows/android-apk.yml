@@ -23,6 +23,7 @@ on:
       - 'vite.config.js'
       - 'package.json'
       - 'package-lock.json'
+      - 'scripts/release-provenance.mjs'
   workflow_dispatch:
 
 permissions:
@@ -215,6 +216,23 @@ jobs:
             echo "apk-latest does not exist yet: nothing to compare against"
           fi
 
+      # The APK is copied under its release name first, so the manifest's
+      # bundle name, size and SHA-256 all describe the file that is uploaded.
+      - name: Generate the release provenance and the SBOM
+        run: |
+          set -euo pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk gev-iin.apk
+          node scripts/release-provenance.mjs \
+            --platform android \
+            --release apk-latest \
+            --version "$APK_VERSION_NAME" \
+            --commit "$GITHUB_SHA" \
+            --artifact gev-iin.apk \
+            --manifest provenance.json \
+            --sbom sbom.cdx.json
+          test -s provenance.json
+          test -s sbom.cdx.json
+
       - name: Publish the APK to the rolling release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -229,6 +247,9 @@ jobs:
           gh release view apk-latest >/dev/null 2>&1 \
             || gh release create apk-latest --title "GEV IIN — Android" --notes "$NOTES" --latest
           gh release upload apk-latest gev-iin.apk --clobber
+          # The manifest names the SBOM's digest, so the SBOM goes up first.
+          gh release upload apk-latest sbom.cdx.json --clobber
+          gh release upload apk-latest provenance.json --clobber
           # Published as gods-eye-view.apk before the rename. A copy left under
           # the old name would keep offering an older build to an install that
           # still asks for it, so it goes once the new name is up.

@@ -49,6 +49,7 @@ on:
       - 'ios/**'
       - 'scripts/build-clock.mjs'
       - 'scripts/prepare-ios-payload.mjs'
+      - 'scripts/release-provenance.mjs'
       - 'src/**'
       - 'public/**'
       - 'build/**'
@@ -545,6 +546,23 @@ jobs:
             exit 1
           fi
 
+      # The IPA is copied under its release name first, so the manifest's bundle
+      # name, size and SHA-256 all describe the file that is uploaded.
+      - name: Generate the release provenance and the SBOM
+        run: |
+          set -euo pipefail
+          cp ios/build/ipa/GodsEyeView.ipa gev-iin.ipa
+          node scripts/release-provenance.mjs \
+            --platform ios \
+            --release ios-latest \
+            --version "$GEV_VERSION_NAME" \
+            --commit "$GITHUB_SHA" \
+            --artifact gev-iin.ipa \
+            --manifest provenance.json \
+            --sbom sbom.cdx.json
+          test -s provenance.json
+          test -s sbom.cdx.json
+
       - name: Publish the IPA to the rolling release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -560,6 +578,9 @@ jobs:
           gh release view ios-latest >/dev/null 2>&1 \
             || gh release create ios-latest --title "GEV IIN — iOS" --notes "$NOTES"
           gh release upload ios-latest gev-iin.ipa --clobber
+          # The manifest names the SBOM's digest, so the SBOM goes up first.
+          gh release upload ios-latest sbom.cdx.json --clobber
+          gh release upload ios-latest provenance.json --clobber
           # Pre-rename name: removed once the new one is published, so the
           # release page never offers a stale archive.
           gh release delete-asset ios-latest gods-eye-view.ipa --yes 2>/dev/null || true

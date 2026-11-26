@@ -22,6 +22,7 @@ on:
       - 'vite.config.js'
       - 'package.json'
       - 'package-lock.json'
+      - 'scripts/release-provenance.mjs'
   pull_request:
     branches: [main]
     # The same inputs as the push build: a pull request that touches any part
@@ -40,6 +41,7 @@ on:
       - 'vite.config.js'
       - 'package.json'
       - 'package-lock.json'
+      - 'scripts/release-provenance.mjs'
   workflow_dispatch:
 
 permissions:
@@ -149,6 +151,31 @@ jobs:
           if ($app.ExitCode -ne 0) { throw "the packaged app did not answer /api/setup/status (exit $($app.ExitCode))" }
           'the packaged app answered /api/setup/status'
 
+      # The manifest is written from the bytes that were just packaged, not from
+      # the source checkout, so its SHA-256 is the file the release will serve.
+      - name: Generate the release provenance and the SBOM
+        shell: pwsh
+        run: |
+          $versionPath = 'desktop/release/version.txt'
+          if (-not (Test-Path $versionPath)) { throw 'the build wrote no version.txt' }
+          $version = (Get-Content $versionPath -Raw).Trim()
+          $installer = Get-ChildItem desktop/release/*.exe |
+            Where-Object { $_.Name -like '*Setup*' } |
+            Select-Object -First 1
+          if (-not $installer) { throw 'no installer was produced' }
+          Copy-Item $installer.FullName gev-iin-windows-setup.exe
+          node scripts/release-provenance.mjs `
+            --platform windows `
+            --release desktop-latest `
+            --version $version `
+            --commit $env:GITHUB_SHA `
+            --artifact gev-iin-windows-setup.exe `
+            --manifest desktop/release/provenance.json `
+            --sbom desktop/release/sbom.cdx.json
+          # The copy only names the release asset in the manifest; publishing
+          # makes its own copy after reading the feed.
+          Remove-Item gev-iin-windows-setup.exe
+
       - name: Publish the installer to the rolling release
         if: github.event_name != 'pull_request'
         shell: pwsh
@@ -189,6 +216,14 @@ jobs:
           $blockmap = Get-ChildItem desktop/release/*.blockmap |
             Select-Object -First 1
           if ($blockmap) { gh release upload desktop-latest $blockmap.FullName --clobber }
+          # The manifest names the SBOM's digest, so the SBOM goes up first and
+          # the feed that points at the installer goes up last.
+          $provenance = 'desktop/release/provenance.json'
+          $sbom = 'desktop/release/sbom.cdx.json'
+          if (-not (Test-Path $provenance)) { throw 'no provenance.json was produced' }
+          if (-not (Test-Path $sbom)) { throw 'no sbom.cdx.json was produced' }
+          gh release upload desktop-latest $sbom --clobber
+          gh release upload desktop-latest $provenance --clobber
           gh release upload desktop-latest $feed --clobber
           gh release edit desktop-latest --notes $notes
 
