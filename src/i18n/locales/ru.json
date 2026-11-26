@@ -3577,5 +3577,6 @@
   "The update could not be installed: {message}": "Не удалось установить обновление: {message}",
   "Restarting to apply the update…": "Перезапуск для применения обновления…",
   "HUD windows": "Окна HUD",
-  "Put the HUD windows back where the layout places them": "Вернуть окна HUD на места, отведённые им макетом"
+  "Put the HUD windows back where the layout places them": "Вернуть окна HUD на места, отведённые им макетом",
+  "Nuclear Plants": "АЭС"
 }
