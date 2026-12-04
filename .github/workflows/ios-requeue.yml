@@ -19,6 +19,11 @@ name: iOS requeue
 # considered, and one pass retries a handful at most, so a long outage does not
 # turn into a burst of builds.
 #
+# The job summary also reports how many times the iOS workflow was restarted
+# today: one or two is a busy pool, a steady stream is an outage, and the number
+# being visible is what turns a silent capacity problem into something someone
+# can act on.
+#
 # Manual dispatch has a dry run that lists what would be requeued and changes
 # nothing, which is also how the selection is checked after a schedule.
 

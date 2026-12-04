@@ -131,6 +131,39 @@ export function planRequeues(scanned, maxAttempts = MAX_ATTEMPTS) {
   return { requeue: requeue.slice(0, MAX_REQUEUES_PER_PASS), skipped };
 }
 
+/**
+ * How many times the iOS workflow was restarted today, in UTC.
+ *
+ * `run_attempt` rises on every rerun, whether it came from this workflow, the
+ * API or someone clicking "Re-run". Counting the restarts per day is what
+ * makes a macOS capacity problem readable from the summary: one or two in a
+ * day is a busy pool, a steady stream is an outage, and either way the number
+ * is visible instead of being buried in the run list.
+ *
+ * Only runs created since midnight UTC are counted, which is what "today"
+ * means here; an older run restarted today belongs to its own day.
+ *
+ * @param {Array<{created_at?: string, run_attempt?: number}>} runs
+ * @param {number} [now]
+ * @returns {{runs: number, attempts: number}}
+ */
+export function restartsToday(runs, now = Date.now()) {
+  const start = new Date(now);
+  start.setUTCHours(0, 0, 0, 0);
+  const since = start.getTime();
+  let count = 0;
+  let attempts = 0;
+  for (const run of runs) {
+    const created = Date.parse(run.created_at ?? '');
+    if (!Number.isFinite(created) || created < since) continue;
+    const attempt = run.run_attempt ?? 1;
+    if (attempt <= 1) continue;
+    count += 1;
+    attempts += attempt - 1;
+  }
+  return { runs: count, attempts };
+}
+
 function gh(args) {
   return execFileSync('gh', args, {
     encoding: 'utf8',
@@ -232,12 +265,15 @@ function summarise({
   runs,
   failures,
   fallbacks,
+  restarts,
 }) {
   const lines = [
     `### iOS requeue: ${repo}${dryRun ? ' (dry run)' : ''}`,
     '',
     `Scanned ${runs.length} runs of \`ios-app.yml\`; ` +
       `${requeue.length} starved and eligible; ${skipped.length} left alone.`,
+    '',
+    `Restarts today (UTC): ${restarts.attempts} across ${restarts.runs} run(s).`,
     '',
   ];
   if (requeue.length > 0) {
@@ -290,6 +326,7 @@ function main() {
   }
 
   const { requeue, skipped } = planRequeues(scanned);
+  const restarts = restartsToday(runs);
   const failures = [];
   const fallbacks = [];
 
@@ -315,6 +352,7 @@ function main() {
     runs,
     failures,
     fallbacks,
+    restarts,
   });
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) {
