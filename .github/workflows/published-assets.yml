@@ -31,17 +31,23 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: published-assets-gate
-  # Three publishers can finish seconds apart; the surviving run checks the same
-  # rolling releases, so a cancelled duplicate only saves a second download.
-  cancel-in-progress: true
-
 jobs:
   verify:
     name: Verify the published releases
+    # A pull-request build of a packaging workflow writes no release, so there
+    # is nothing to gate. Every other run — a push on a publishing branch, a
+    # manual dispatch, the daily schedule — is still checked.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Under the job, not the workflow: a workflow-level group is joined when the
+    # run is created, before any job condition, so a skipped pull-request run
+    # would still cancel a real gate. A skipped job never enters this group.
+    concurrency:
+      group: published-assets-gate
+      # Three publishers can finish seconds apart; the surviving run checks the
+      # same rolling releases, so a cancelled duplicate only saves a download.
+      cancel-in-progress: true
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
