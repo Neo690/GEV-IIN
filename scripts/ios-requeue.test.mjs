@@ -9,6 +9,7 @@ import {
   neverAcquiredRunner,
   planRequeues,
   requeueRun,
+  restartsToday,
   shouldRequeue,
   withinRecency,
 } from './ios-requeue.mjs';
@@ -136,6 +137,26 @@ test('a run older than the recency window is left alone', () => {
     planRequeues([{ run: recent, job: starvedJob }]).requeue.length,
     1,
   );
+});
+
+test('restartsToday counts reruns of runs created today only', () => {
+  const today = new Date().toISOString();
+  const yesterday = new Date(Date.now() - 48 * 3_600_000).toISOString();
+  const counted = restartsToday([
+    { created_at: today, run_attempt: 1 },
+    { created_at: today, run_attempt: 2 },
+    { created_at: today, run_attempt: 3 },
+    { created_at: yesterday, run_attempt: 3 },
+  ]);
+  assert.deepEqual(counted, { runs: 2, attempts: 3 });
+});
+
+test('restartsToday is zero on a quiet day', () => {
+  const today = new Date().toISOString();
+  assert.deepEqual(restartsToday([{ created_at: today, run_attempt: 1 }]), {
+    runs: 0,
+    attempts: 0,
+  });
 });
 
 test('one pass requeues at most MAX_REQUEUES_PER_PASS runs', () => {
