@@ -21,6 +21,23 @@ on:
       - 'vite.config.js'
       - 'package.json'
       - 'package-lock.json'
+  pull_request:
+    branches: [main]
+    # The same inputs as the push build: a pull request that touches any part
+    # the installer is made of builds it before merge. The publish step at the
+    # bottom stays limited to pushes.
+    paths:
+      - 'desktop/**'
+      - 'src/**'
+      - 'public/**'
+      - 'build/**'
+      - 'server/**'
+      - 'config/**'
+      - 'index.html'
+      - 'style.css'
+      - 'vite.config.js'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
 
 permissions:
@@ -131,6 +148,7 @@ jobs:
           'the packaged app answered /api/setup/status'
 
       - name: Publish the installer to the rolling release
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
