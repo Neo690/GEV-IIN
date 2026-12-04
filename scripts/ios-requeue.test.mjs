@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -10,6 +13,7 @@ import {
   planRequeues,
   requeueRun,
   restartsToday,
+  run,
   shouldRequeue,
   withinRecency,
 } from './ios-requeue.mjs';
@@ -241,4 +245,37 @@ test('planRequeues separates starved jobs from real failures', () => {
     skipped.map((entry) => entry.run.id),
     [2, 3],
   );
+});
+
+test('a dry run writes the summary the workflow reads, restarts included', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ios-requeue-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const summaryFile = path.join(dir, 'summary.md');
+  const previous = process.env.GITHUB_STEP_SUMMARY;
+  process.env.GITHUB_STEP_SUMMARY = summaryFile;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+    else process.env.GITHUB_STEP_SUMMARY = previous;
+  });
+
+  // A starved job of a run the platform already restarted once: counted as a
+  // restart today, and eligible for one more attempt.
+  const restartedRun = {
+    ...starvedRun,
+    id: 42,
+    name: 'iOS app',
+    run_number: 7,
+    run_attempt: 2,
+    head_branch: 'main',
+  };
+  const summary = run(
+    { repo: 'Neo690/GEV-IIN', dryRun: true },
+    { fetchRuns: () => [restartedRun], fetchJob: () => starvedJob },
+  );
+
+  assert.equal(readFileSync(summaryFile, 'utf8'), summary);
+  assert.match(summary, /^### iOS requeue: Neo690\/GEV-IIN \(dry run\)$/m);
+  assert.match(summary, /Restarts today \(UTC\): 1 across 1 run\(s\)\./);
+  assert.match(summary, /Would requeue:/);
+  assert.match(summary, /- iOS app #7 \(42\) on main — attempt 2\/3/);
 });
