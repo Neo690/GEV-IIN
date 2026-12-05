@@ -332,6 +332,30 @@ test('a CelesTrak 502 is an EXTERNAL failure, not an app failure', () => {
   assert.match(result.reason, /CelesTrak/);
 });
 
+test('an EMSC 502 or CORS rejection is EXTERNAL, not an app failure', () => {
+  const upstream = 'https://www.seismicportal.eu/fdsnws/event/1/query';
+  const outage = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    { evidence: [{ status: 502, url: `${upstream}?format=json` }] },
+  );
+  assert.equal(outage.status, 'EXTERNAL');
+
+  const cors = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    { evidence: [{ error: 'CORS blocked', url: `${upstream}?format=json` }] },
+  );
+  assert.equal(cors.status, 'EXTERNAL');
+
+  const appFailure = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Malformed EMSC response' } }),
+    { evidence: [] },
+  );
+  assert.equal(appFailure.status, 'FAIL');
+});
+
 test('a declared external error without scoped transient evidence is a FAIL', () => {
   const result = classify(
     'satellites',

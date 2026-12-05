@@ -377,6 +377,14 @@ export const KEYLESS_LAYERS = [
     id: 'emsc-seismic',
     provider: 'EMSC',
     expect: { min: 1 },
+    externalFailure: {
+      // This layer reads EMSC directly from the browser, so an upstream 502
+      // or a response without CORS headers reaches us as "Failed to fetch".
+      // Both are provider outages, not app regressions.
+      apiPrefix: 'https://www.seismicportal.eu/',
+      reason:
+        'EMSC intermittently answers 502 or omits CORS headers; the browser then has no fresh seismic snapshot.',
+    },
   },
   {
     id: 'global-disasters',
@@ -520,12 +528,13 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
     }
     if (entry.externalFailure) {
       const external = entry.externalFailure;
+      const prefix = external.apiPrefix;
       if (
-        typeof external.apiPrefix !== 'string' ||
-        !external.apiPrefix.startsWith('/api/')
+        typeof prefix !== 'string' ||
+        !(prefix.startsWith('/api/') || /^https:\/\/[^/]+\//.test(prefix))
       ) {
         errors.push(
-          `${label}: externalFailure.apiPrefix must start with /api/`,
+          `${label}: externalFailure.apiPrefix must be an /api/ route or an absolute https provider URL`,
         );
       }
       if (typeof external.reason !== 'string' || !external.reason.trim()) {
@@ -1272,6 +1281,14 @@ async function main() {
   const pageErrors = [];
   const consoleErrors = [];
   const apiFailures = [];
+  // A direct browser provider (EMSC) cannot use the same-origin /api filter:
+  // its transient 5xx and CORS failures are still external evidence. Keep the
+  // declared upstream prefixes so unrelated third-party noise stays out.
+  const externalPrefixes = selected
+    .map((layer) => layer.externalFailure?.apiPrefix)
+    .filter(Boolean);
+  const scopedExternalUrl = (rawUrl) =>
+    externalPrefixes.some((prefix) => rawUrl.startsWith(prefix));
   try {
     const page = await browser.newPage();
     page.on('pageerror', (error) => {
@@ -1280,6 +1297,19 @@ async function main() {
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
       const text = message.text();
+      // A CORS rejection is a failed request for the layer, even though the
+      // browser may have received an opaque 200/5xx from the provider.
+      const cors = text.match(
+        /Access to fetch at '([^']+)' from origin .* blocked by CORS policy/i,
+      );
+      if (cors && scopedExternalUrl(cors[1])) {
+        apiFailures.push({
+          kind: 'network',
+          error: 'CORS blocked',
+          url: cors[1],
+          at: Date.now(),
+        });
+      }
       if (
         /Failed to load resource|net::ERR_|WebGL|GPU stall|DevTools/i.test(text)
       ) {
@@ -1289,25 +1319,29 @@ async function main() {
     });
     page.on('response', (response) => {
       const rawUrl = response.url();
-      if (!rawUrl.startsWith(APP_ORIGIN) || !rawUrl.includes('/api/')) return;
       const status = response.status();
       if (status < 500) return;
+      const sameOriginApi =
+        rawUrl.startsWith(APP_ORIGIN) && rawUrl.includes('/api/');
+      if (!sameOriginApi && !scopedExternalUrl(rawUrl)) return;
       const url = new URL(rawUrl);
       apiFailures.push({
         kind: 'http',
         status,
-        url: `${url.pathname}${url.search}`,
+        url: sameOriginApi ? `${url.pathname}${url.search}` : rawUrl,
         at: Date.now(),
       });
     });
     page.on('requestfailed', (request) => {
       const rawUrl = request.url();
-      if (!rawUrl.startsWith(APP_ORIGIN) || !rawUrl.includes('/api/')) return;
+      const sameOriginApi =
+        rawUrl.startsWith(APP_ORIGIN) && rawUrl.includes('/api/');
+      if (!sameOriginApi && !scopedExternalUrl(rawUrl)) return;
       const url = new URL(rawUrl);
       apiFailures.push({
         kind: 'network',
         error: request.failure()?.errorText || 'request failed',
-        url: `${url.pathname}${url.search}`,
+        url: sameOriginApi ? `${url.pathname}${url.search}` : rawUrl,
         at: Date.now(),
       });
     });
