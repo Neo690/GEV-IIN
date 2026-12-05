@@ -160,6 +160,10 @@ export const KEYED_LAYERS = [
     keyId: 'global-fishing-watch',
     env: ['GFW_API_TOKEN'],
     expect: { min: 1 },
+    // The app opens over Austin, which is inland: GFW correctly answers an
+    // empty report there. Point the gate at the Gulf of Mexico so the key is
+    // exercised against water where fishing effort can actually be reported.
+    view: { lat: 25.5, lon: -90.0, alt: 120_000 },
     timeoutMs: 90_000,
     externalFailure: {
       apiPrefix: '/api/fishing-effort',
