@@ -106,17 +106,17 @@ function isApiPath(url) {
 }
 
 /**
- * Vite plugin that sets API_HEADERS on every API response before any other
- * middleware runs, so success, error, partial, refused and unknown-route
- * answers all carry them. Vite's `server.headers` and `preview.headers` only
+ * Vite plugin that sets API_HEADERS on every API response the dev and preview
+ * servers answer, ahead of every other plugin middleware, so success, error,
+ * partial, refused and unknown-route answers all carry them. Vite's `server.headers` and `preview.headers` only
  * reach the documents and assets Vite serves itself. A route may still add
  * headers; a route's own Content-Security-Policy is sent as an additional
  * policy, which can only restrict further, never replace this one.
  */
 export function apiResponseHeadersPlugin() {
   const install = (server) => {
-    server.middlewares.use((req, res, next) => {
-      if (!isApiPath(req.url)) return next();
+    const apply = (req, res) => {
+      if (!isApiPath(req.url)) return;
       for (const [name, value] of Object.entries(API_HEADERS))
         res.setHeader(name, value);
       const setHeader = res.setHeader.bind(res);
@@ -125,8 +125,22 @@ export function apiResponseHeadersPlugin() {
         String(value) !== API_CSP
           ? setHeader(name, `${API_CSP}, ${value}`)
           : setHeader(name, value);
-      next();
-    });
+    };
+    // On the request event rather than as a middleware: Vite answers a refused
+    // Host itself, ahead of every plugin middleware, and that 403 has to carry
+    // these headers too. A listener installed ahead of Vite's own sees the
+    // request first, whichever middleware ends up answering it.
+    //
+    // In middlewareMode there is no httpServer to listen on yet, so the fallback
+    // covers every response that reaches the app's middleware; Vite's own
+    // Host-refusal 403 is answered before it and stays bare. The dev and preview
+    // servers this repository runs are not in that mode.
+    if (server.httpServer) server.httpServer.prependListener('request', apply);
+    else
+      server.middlewares.use((req, res, next) => {
+        apply(req, res);
+        next();
+      });
   };
   return {
     name: 'api-response-headers',
