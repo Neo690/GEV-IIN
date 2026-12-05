@@ -299,6 +299,21 @@ test('an unfiltered summary has no partial banner', () => {
   assert.match(summary, /Trigger: \*\*nightly schedule\*\*/);
 });
 
+test('summary table cells escape backslashes before pipes and newlines', () => {
+  const summary = renderSummary({
+    reports: [
+      {
+        mode: 'keyless',
+        report: makeReport([{ id: 'a\\b|c', status: 'PASS' }]),
+      },
+    ],
+    selection: { filtered: false, source: 'full' },
+    skipped: [{ id: 'skip\\one', reason: 'C:\\dir|name' }],
+  });
+  assert.ok(summary.includes('| skip\\\\one | C:\\\\dir\\|name |'), summary);
+  assert.ok(summary.includes('| a\\\\b\\|c | PASS |'), summary);
+});
+
 test('a run with no report says so instead of rendering an empty table', () => {
   const summary = renderSummary({
     reports: [],

@@ -251,6 +251,7 @@ export function shouldComment(plan) {
 
 const cell = (value) =>
   String(value ?? '')
+    .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|')
     .replace(/\r?\n/g, ' ')
     .slice(0, 500);
