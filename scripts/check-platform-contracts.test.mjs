@@ -34,6 +34,24 @@ function failed(result, id) {
   return result.checks.find((entry) => entry.id === id && !entry.ok);
 }
 
+// `mutate` replaces the first match, and the path lists are identical, so a
+// bare replace would hit the push trigger. Scope the edit to the block that
+// follows the `pull_request:` trigger instead.
+function mutatePullRequestPaths(find, replace) {
+  const file = '.github/workflows/windows-installer.yml';
+  const files = platformFiles();
+  const before = files[file];
+  const start = before.indexOf('  pull_request:');
+  assert.notEqual(start, -1, `${file} has no pull_request trigger`);
+  const block = before.slice(start);
+  assert.ok(
+    block.includes(find),
+    `${file} pull_request block no longer contains ${find}`,
+  );
+  files[file] = before.slice(0, start) + block.replace(find, replace);
+  return files;
+}
+
 test('the repository satisfies the cross-platform release contract', () => {
   const result = checkPlatformContracts();
   assert.equal(result.ok, true, formatPlatformReport(result));
@@ -131,6 +149,24 @@ test('a publisher that ignores shared web changes is caught', () => {
     '',
   );
   assert.ok(failed(evaluatePlatformContracts(files), 'publish.windows.paths'));
+});
+
+test('the installer keeps its pull-request inputs in step with the push', () => {
+  const entry = evaluatePlatformContracts(platformFiles()).checks.find(
+    (check) => check.id === 'publish.windows.pr-paths',
+  );
+  assert.ok(entry, 'publish.windows.pr-paths is missing from the contracts');
+  assert.equal(entry.ok, true, entry.detail);
+});
+
+test('a pull request that drops an installer input is caught', () => {
+  const files = mutatePullRequestPaths("      - 'data/**'\n", '');
+  const failure = failed(
+    evaluatePlatformContracts(files),
+    'publish.windows.pr-paths',
+  );
+  assert.ok(failure);
+  assert.match(failure.detail, /data\/\*\*/);
 });
 
 test('an Android version clock drift is caught', () => {
