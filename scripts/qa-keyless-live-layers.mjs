@@ -62,6 +62,13 @@ import {
 import { KEY_SETUP_KEYS } from '../src/keySetupCore.mjs';
 import { chromeExecutablePath } from './qa-chrome.mjs';
 
+// The manifests are a browser-free module so the workflow can resolve a
+// dispatch filter before installing dependencies; re-exported here so every
+// existing import of the runner keeps working.
+import { KEYED_LAYERS, KEYLESS_LAYERS } from './live-layer-manifests.mjs';
+
+export { KEYED_LAYERS, KEYLESS_LAYERS };
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
 const argv = process.argv.slice(2);
@@ -112,78 +119,62 @@ const C = {
 };
 
 /**
- * The gate's contract. These 15 layers were the temporary live pass; keeping
- * them in one list makes the policy for each upstream reviewable. The list is
- * an execution policy, not the inventory: validateKeylessInventory() derives
- * the full keyless candidate set from the layers' key declarations and
- * requires every candidate to have an include or exclude decision below.
- *
- * - expect.min is the number of rows a healthy keyless source provides.
- * - externalFailure says an outage of that provider is a classified EXTERNAL
- *   outcome, not an app failure. apiPrefix scopes the evidence to the app route
- *   that proxies that provider.
- * - allowEmpty says a zero-row feed is legitimate only when the layer marks
- *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
- * - unconfigured says the layer is opt-in, and names the capability probe that
- *   must confirm the omission before the outcome is accepted.
+ * Required-key layers deliberately left out of the keyed canary. Every entry
+ * needs a reason, and the static coverage test rejects an exemption that names
+ * a keyless layer, duplicates a canary entry or has no reason.
  */
-export const KEYED_LAYERS = [
-  {
-    id: 'local-firms',
-    provider: 'NASA FIRMS',
-    keyId: 'firms',
-    env: ['FIRMS_MAP_KEY'],
-    expect: { min: 1 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      apiPrefix: '/api/firms',
-      reason:
-        'NASA FIRMS can rate-limit or time out; /api/firms serves its stale cache instead of returning a fresh failure.',
-    },
-  },
-  {
-    id: 'conflict-events',
-    provider: 'ACLED',
-    keyId: 'acled',
-    env: ['ACLED_EMAIL', 'ACLED_PASSWORD'],
-    expect: { min: 1 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      apiPrefix: '/api/conflicts',
-      reason:
-        'ACLED can fail upstream while the proxy is healthy; the layer then has no fresh conflict snapshot.',
-    },
-  },
-  {
-    id: 'fishing-effort',
-    provider: 'Global Fishing Watch',
-    keyId: 'global-fishing-watch',
-    env: ['GFW_API_TOKEN'],
-    expect: { min: 1 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      apiPrefix: '/api/fishing-effort',
-      reason:
-        'Global Fishing Watch can rate-limit or time out independently of the app proxy.',
-    },
-  },
-  {
-    id: 'traffic',
-    provider: 'TomTom',
-    keyId: 'tomtom',
-    env: ['TOMTOM_API_KEY'],
-    // The layer can always draw simulated traffic; only the live mode proves
-    // the credential reached the server-side proxy.
-    expect: { min: 1, mode: 'live' },
-    view: { lat: 30.2672, lon: -97.7431, alt: 2500 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      apiPrefix: '/api/tomtom',
-      reason:
-        'TomTom can rate-limit or time out; the tile proxy then has no live flow to prove the key against.',
-    },
-  },
-];
+export const KEYED_CANARY_EXEMPTIONS = Object.freeze({
+  // '<layer-id>': 'Why this required-key layer cannot run in the keyed canary.',
+});
+
+/**
+ * Require every layer whose declaration sets `required: true` to be either in
+ * KEYED_LAYERS or in KEYED_CANARY_EXEMPTIONS with a written reason. A new
+ * mandatory credential therefore fails the static gate instead of silently
+ * staying out of the canary.
+ */
+export function validateKeyedCoverage({
+  declarations = LAYER_KEY_DECLARATIONS,
+  manifest = KEYED_LAYERS,
+  exemptions = KEYED_CANARY_EXEMPTIONS,
+} = {}) {
+  const errors = [];
+  const canaryIds = new Set(
+    (Array.isArray(manifest) ? manifest : [])
+      .map((entry) => entry?.id)
+      .filter((id) => typeof id === 'string' && id.length > 0),
+  );
+
+  for (const [id, declaration] of Object.entries(declarations)) {
+    if (declaration?.required !== true) continue;
+    const reason = exemptions[id];
+    const inCanary = canaryIds.has(id);
+    if (inCanary && reason !== undefined) {
+      errors.push(
+        `${id}: has both a keyed canary entry and an exemption; keep one`,
+      );
+    }
+    if (!inCanary && (typeof reason !== 'string' || !reason.trim())) {
+      errors.push(
+        `${id}: requires a key but has no keyed canary entry or motivated exemption`,
+      );
+    }
+  }
+
+  for (const [id, reason] of Object.entries(exemptions)) {
+    if (declarations[id]?.required !== true) {
+      errors.push(`${id}: exemption names a layer that does not require a key`);
+    }
+    if (canaryIds.has(id)) {
+      errors.push(`${id}: exemption duplicates a keyed canary entry`);
+    }
+    if (typeof reason !== 'string' || !reason.trim()) {
+      errors.push(`${id}: exemption needs a reason`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
 
 /**
  * A decision is required for EVERY layer the key declarations classify as
@@ -200,7 +191,7 @@ export const KEYED_LAYERS = [
  */
 export const KEYLESS_CANARY_CONTRACT = Object.freeze({
   includedMin: 15,
-  excludedMax: 35,
+  excludedMax: 36,
 });
 
 export const KEYLESS_CANARY_DECISIONS = Object.freeze({
@@ -292,6 +283,10 @@ export const KEYLESS_CANARY_DECISIONS = Object.freeze({
     decision: 'exclude',
     reason: 'Bundled local catalogue; no live provider.',
   }),
+  'local-nuclear': Object.freeze({
+    decision: 'exclude',
+    reason: 'Bundled local catalogue; no live provider.',
+  }),
   'military-awareness': Object.freeze({
     decision: 'exclude',
     reason: 'Derived from other layers; matrix covers its composition.',
@@ -362,103 +357,6 @@ export const KEYLESS_CANARY_DECISIONS = Object.freeze({
     reason: 'Deterministic activation matrix covers its data path.',
   }),
 });
-
-export const KEYLESS_LAYERS = [
-  {
-    id: 'earthquakes',
-    provider: 'USGS',
-    expect: { min: 1 },
-  },
-  {
-    id: 'emsc-seismic',
-    provider: 'EMSC',
-    expect: { min: 1 },
-  },
-  {
-    id: 'global-disasters',
-    provider: 'GDACS / EFFIS / Copernicus',
-    expect: { min: 1 },
-  },
-  {
-    id: 'satellites',
-    provider: 'CelesTrak',
-    expect: { min: 1 },
-    timeoutMs: 60_000,
-    externalFailure: {
-      apiPrefix: '/api/celestrak/',
-      reason:
-        'CelesTrak regularly 502s or times out; the app surfaces "CelesTrak unreachable" and keeps its previous catalog.',
-    },
-  },
-  {
-    id: 'space-weather',
-    provider: 'NOAA SWPC',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-radar',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-satellite',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-lightning',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-cyclones',
-    provider: 'NOAA NHC / CPHC',
-    expect: { min: 1 },
-    allowEmpty: {
-      statsFlag: 'empty',
-      reason:
-        'NOAA CurrentStorms.json legitimately reports activeStorms: []; the layer marks stats.empty instead of treating it as an outage.',
-    },
-  },
-  {
-    id: 'radio',
-    provider: 'Radio Browser',
-    expect: { min: 1 },
-  },
-  {
-    id: 'osm-places',
-    provider: 'OpenStreetMap / Overpass',
-    expect: { min: 1 },
-    unconfigured: {
-      env: 'OVERPASS_UPSTREAMS',
-      statusPath: '/api/overpass/status',
-      errorPattern: 'Overpass endpoint not configured',
-      reason:
-        'The Overpass proxy is opt-in via OVERPASS_UPSTREAMS; with no operator upstream the layer reports unconfigured and skips the query.',
-    },
-  },
-  {
-    id: 'flights',
-    provider: 'OpenSky / adsb.lol',
-    expect: { min: 1 },
-  },
-  {
-    id: 'military',
-    provider: 'adsb.lol',
-    expect: { min: 1 },
-  },
-  {
-    id: 'fire-perimeters',
-    provider: 'NIFC WFIGS',
-    expect: { min: 1 },
-  },
-  {
-    id: 'bikeshare',
-    provider: 'GBFS',
-    expect: { min: 1 },
-    timeoutMs: 60_000,
-  },
-];
 
 const ACTIVE_LAYERS = KEYED ? KEYED_LAYERS : KEYLESS_LAYERS;
 
@@ -587,6 +485,10 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
  * candidate. A new layer is keyless unless its declaration says a credential
  * is required, so adding one without either a key declaration or a decision is
  * a gate failure rather than a silently untested feed.
+ *
+ * Required-key layers get the same treatment: every `required: true`
+ * declaration must be included in the keyed manifest or carry a motivated
+ * exemption. A new mandatory key cannot stay outside the keyed canary.
  */
 export function validateKeylessInventory({
   layers = APPLICATION_LAYER_METADATA,
@@ -594,6 +496,8 @@ export function validateKeylessInventory({
   declarations = LAYER_KEY_DECLARATIONS,
   decisions = KEYLESS_CANARY_DECISIONS,
   manifest = KEYLESS_LAYERS,
+  keyedManifest = KEYED_LAYERS,
+  keyedExemptions = KEYED_CANARY_EXEMPTIONS,
   keys = KEY_SETUP_KEYS,
 } = {}) {
   const errors = [];
@@ -688,7 +592,7 @@ export function validateKeylessInventory({
       );
   }
 
-  for (const entry of KEYED_LAYERS) {
+  for (const entry of keyedManifest) {
     const declaration = declarations[entry.id];
     if (!declaration) {
       errors.push(`${entry.id}: keyed canary entry has no key declaration`);
@@ -709,6 +613,13 @@ export function validateKeylessInventory({
     }
   }
 
+  const keyedCoverage = validateKeyedCoverage({
+    declarations,
+    manifest: keyedManifest,
+    exemptions: keyedExemptions,
+  });
+  errors.push(...keyedCoverage.errors);
+
   return {
     ok: errors.length === 0,
     errors,
@@ -720,12 +631,69 @@ export function validateKeylessInventory({
 }
 
 const CREDENTIAL_FAILURE =
-  /(?:\bno[_ -]?key\b|\bmissing[_ -]?key\b|\bkey required\b|\bneeds? (?:an? )?(?:api[ _-]?)?(?:key|token)\b|\bapi[ _-]?key\b|\bkey rejected\b|\binvalid (?:api[ _-]?)?key\b|\bunauthori[sz]ed\b|\bforbidden\b|\bauth\b|\btoken (?:missing|invalid|rejected|not set)\b)/i;
+  /(?:\bno[_ -]?key\b|\bmissing[_ -]?key\b|\bkey required\b|\bneeds? (?:an? )?(?:api[ _-]?)?(?:key|token)\b|(?:^|[^A-Za-z0-9])api[ _-]?key\b|\bkey rejected\b|\binvalid (?:api[ _-]?)?key\b|\bunauthori[sz]ed\b|\bforbidden\b|\bauth\b|\btoken (?:missing|invalid|rejected|not set)\b)/i;
 
 /** A missing/rejected credential is a configuration failure, not an outage. */
 export function isCredentialFailure(error, stats = null) {
   if (stats?.keyRequired === true) return true;
   return CREDENTIAL_FAILURE.test(String(error || ''));
+}
+
+/** The env vars the keyed manifest needs; only their names are ever printed. */
+const SECRET_ENV_NAMES = [
+  ...new Set(KEYED_LAYERS.flatMap((layer) => layer.env ?? [])),
+];
+const SECRET_QUERY_PARAMS =
+  /^(?:api[_-]?key|apikey|key|token|access[_-]?token|auth|authorization|password|secret|signature|sig|credential)$/i;
+
+/** Env values shorter than this are too generic to replace safely. */
+const MIN_REDACTABLE_LENGTH = 6;
+
+/**
+ * Remove provider credentials from text that leaves this process.
+ *
+ * The reports are uploaded as a build artifact, and a failed request's URL can
+ * carry the key that built it: a proxy that puts the provider key in a query
+ * string would otherwise publish that key with the artifact. Two passes cover
+ * it — the value of every secret the canary knows, and any query parameter that
+ * is named like a credential — because a key can reach a URL through a query
+ * parameter whose value this process never sees in its own environment.
+ */
+export function redactSecrets(
+  value,
+  { secrets = SECRET_ENV_NAMES, minimumLength = MIN_REDACTABLE_LENGTH } = {},
+) {
+  let text = String(value ?? '');
+  text = text.replace(
+    /([?&]([^=&#\s]+)=)([^&#\s]*)/g,
+    (match, prefix, name) => {
+      let decoded = name;
+      try {
+        decoded = decodeURIComponent(name);
+      } catch {
+        /* a malformed escape is still checked as written */
+      }
+      return SECRET_QUERY_PARAMS.test(decoded) ? `${prefix}REDACTED` : match;
+    },
+  );
+  for (const name of secrets) {
+    const secret = String(process.env[name] ?? '').trim();
+    if (secret.length < minimumLength) continue;
+    text = text.split(secret).join('REDACTED');
+  }
+  return text;
+}
+
+/** Redact every string in a report, so no evidence path escapes unredacted. */
+export function redactReport(value) {
+  if (typeof value === 'string') return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactReport);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, redactReport(entry)]),
+    );
+  }
+  return value;
 }
 
 const minRows = (layer) => Number(layer.expect?.min ?? 1);
@@ -1136,7 +1104,10 @@ async function probeOverpass(appUrl) {
 function writeReport(report) {
   try {
     mkdirSync(dirname(REPORT_PATH), { recursive: true });
-    writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
+    writeFileSync(
+      REPORT_PATH,
+      `${JSON.stringify(redactReport(report), null, 2)}\n`,
+    );
     return REPORT_PATH;
   } catch (error) {
     console.error(C.yellow(`could not write report: ${error.message}`));
@@ -1159,11 +1130,11 @@ function printLayerResult(result) {
     `  ${color(result.status.padEnd(13))} ${result.id.padEnd(22)} ${result.provider.padEnd(29)}${count} ${C.dim(`${result.durationMs}ms`)}`,
   );
   if (result.status !== 'PASS') {
-    console.log(`       ${C.dim(result.reason)}`);
+    console.log(`       ${C.dim(redactSecrets(result.reason))}`);
   }
   if (!result.teardown.ok) {
     console.log(
-      `       ${C.red('teardown:')} ${result.teardown.reason || 'failed'}`,
+      `       ${C.red('teardown:')} ${redactSecrets(result.teardown.reason || 'failed')}`,
     );
   }
 }
@@ -1192,7 +1163,7 @@ function printList(manifest) {
 async function main() {
   const inventory = validateKeylessInventory();
   if (!inventory.ok) {
-    console.error(C.red('keyless layer inventory is invalid:'));
+    console.error(C.red('live layer inventory is invalid:'));
     for (const error of inventory.errors) console.error(`  - ${error}`);
     return 1;
   }
