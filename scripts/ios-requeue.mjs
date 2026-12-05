@@ -304,25 +304,24 @@ function summarise({
   return `${lines.join('\n')}\n`;
 }
 
-function main() {
-  let options;
-  try {
-    options = parseArgs(process.argv.slice(2));
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 2;
-    return;
-  }
-
-  const runs = fetchIosRuns(options.repo);
+/**
+ * One pass over the recent runs. The fetchers are injectable so a test can
+ * drive the whole path — the counts, the summary, and the file the workflow
+ * reads — without a token or a `gh` binary.
+ */
+export function run(
+  options,
+  { fetchRuns = fetchIosRuns, fetchJob: jobOf = fetchJob } = {},
+) {
+  const runs = fetchRuns(options.repo);
   const scanned = [];
-  for (const run of runs) {
-    if (run.status !== 'completed') continue;
-    if (run.conclusion !== 'failure' && run.conclusion !== 'cancelled') {
+  for (const candidate of runs) {
+    if (candidate.status !== 'completed') continue;
+    if (candidate.conclusion !== 'failure' && candidate.conclusion !== 'cancelled') {
       continue;
     }
-    if ((run.run_attempt ?? 1) >= MAX_ATTEMPTS) continue;
-    scanned.push({ run, job: fetchJob(options.repo, run.id) });
+    if ((candidate.run_attempt ?? 1) >= MAX_ATTEMPTS) continue;
+    scanned.push({ run: candidate, job: jobOf(options.repo, candidate.id) });
   }
 
   const { requeue, skipped } = planRequeues(scanned);
@@ -331,14 +330,14 @@ function main() {
   const fallbacks = [];
 
   if (!options.dryRun) {
-    for (const { run } of requeue) {
+    for (const { run: entry } of requeue) {
       try {
-        if (requeueRun(run.id, { repo: options.repo }) === 'full') {
-          fallbacks.push(run.id);
+        if (requeueRun(entry.id, { repo: options.repo }) === 'full') {
+          fallbacks.push(entry.id);
         }
       } catch (error) {
         failures.push(
-          `${run.id}: ${String(error.stderr ?? error.message).trim() || 'unknown error'}`,
+          `${entry.id}: ${String(error.stderr ?? error.message).trim() || 'unknown error'}`,
         );
       }
     }
@@ -359,6 +358,19 @@ function main() {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   }
   if (failures.length > 0) process.exitCode = 1;
+  return summary;
+}
+
+function main() {
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+    return;
+  }
+  run(options);
 }
 
 if (
