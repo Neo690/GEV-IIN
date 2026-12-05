@@ -1118,16 +1118,25 @@ export function verifyIos({ release = null, appleSigning = 'unknown' } = {}) {
       ),
     ];
   }
-  const ipa = (release?.assets ?? []).find((asset) =>
-    asset.name.endsWith('.ipa'),
-  );
+  const ipa = ipas.find((asset) => asset.name === spec.assetName) ?? null;
+  // A rolling release can carry an older .ipa beside the current one. It is
+  // never downloaded by the updater, but leaving it there would let a manual
+  // install take a build this gate never checked.
+  const stale = ipas.filter((asset) => asset.name !== spec.assetName);
   return [
     check(
       'ipa.present',
       ipa ? 'pass' : 'fail',
       ipa
         ? `${ipa.name} is published (${ipa.size} bytes)`
-        : `the Apple signing secrets are configured but ${spec.tag} carries no .ipa`,
+        : `the Apple signing secrets are configured but ${spec.tag} carries no ${spec.assetName}`,
+    ),
+    check(
+      'ipa.stale',
+      stale.length ? 'fail' : 'pass',
+      stale.length
+        ? `${spec.tag} still carries ${stale.map((asset) => asset.name).join(', ')} beside ${spec.assetName}; remove every older .ipa`
+        : `no older .ipa is published beside ${spec.assetName}`,
     ),
   ];
 }

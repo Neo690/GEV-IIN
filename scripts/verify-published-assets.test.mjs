@@ -964,7 +964,24 @@ test('with the Apple secrets configured the IPA must exist', () => {
 
   const missing = verifyIos({ release: null, appleSigning: 'true' });
   assert.equal(channelStatus(missing), 'fail');
-  assert.match(missing[0].detail, /carries no \.ipa/);
+  assert.match(missing[0].detail, /carries no gev-iin\.ipa/);
+
+  const legacy = verifyIos({
+    release: {
+      tag: 'ios-latest',
+      body: '',
+      assets: [
+        { name: 'gev-iin.ipa', size: 10, updatedAt: null },
+        { name: 'gods-eye-view.ipa', size: 9, updatedAt: null },
+      ],
+    },
+    appleSigning: 'true',
+  });
+  assert.equal(channelStatus(legacy), 'fail');
+  assert.match(
+    legacy.find((entry) => entry.name === 'ipa.stale').detail,
+    /gods-eye-view\.ipa/,
+  );
 });
 
 test('an unstated Apple configuration is skipped, never guessed', () => {
