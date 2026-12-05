@@ -124,7 +124,7 @@ function cli(box, args, env = {}) {
       encoding: 'utf8',
       env: {
         ...box.env,
-        CANARY_GH: `${process.execPath} ${box.fake}`,
+        CANARY_GH: `"${process.execPath}" "${box.fake}"`,
         GH_TOKEN: 'stand-in',
         GITHUB_STEP_SUMMARY: join(box.dir, 'summary.md'),
         CONCLUSION: 'success',

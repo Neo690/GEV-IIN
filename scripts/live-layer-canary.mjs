@@ -464,8 +464,32 @@ export function renderTrackingComment(plan) {
  */
 function runGh(args) {
   const override = String(process.env.CANARY_GH ?? '').trim();
-  const [command, ...prefix] = override ? override.split(/\s+/) : ['gh'];
+  const [command, ...prefix] = override ? splitCommand(override) : ['gh'];
   return execFileSync(command, [...prefix, ...args], { encoding: 'utf8' });
+}
+
+/** Split `CANARY_GH` without breaking a runner path that contains spaces. */
+function splitCommand(line) {
+  const parts = [];
+  let part = '';
+  let quote = '';
+  for (const char of line) {
+    if (quote) {
+      if (char === quote) quote = '';
+      else part += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (/\s/.test(char)) {
+      if (part) {
+        parts.push(part);
+        part = '';
+      }
+    } else {
+      part += char;
+    }
+  }
+  if (part) parts.push(part);
+  return parts;
 }
 
 function option(argv, name) {
