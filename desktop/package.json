@@ -26,6 +26,7 @@
     "tar": "^8.0.0",
     "glob": "^14.0.6",
     "minimatch@9": "^11.0.8",
-    "minimatch@10": "^11.0.8"
+    "minimatch@10": "^11.0.8",
+    "@electron/asar": "^4.3.4"
   }
 }
