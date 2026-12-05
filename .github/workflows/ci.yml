@@ -172,7 +172,7 @@ jobs:
           MAPILLARY_CLIENT_TOKEN: 'MLY|0|qa-fixture'
         run: |
           npx vite preview --port 4173 --strictPort > preview.log 2>&1 &
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             curl -sf http://localhost:4173/ > /dev/null && exit 0
             sleep 2
           done
@@ -275,7 +275,7 @@ jobs:
       - name: Start the preview server
         run: |
           npx vite preview --port "$PREVIEW_PORT" --strictPort > preview.log 2>&1 &
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             curl -sf "http://localhost:$PREVIEW_PORT/" > /dev/null && exit 0
             sleep 2
           done

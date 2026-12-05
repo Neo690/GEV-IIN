@@ -203,7 +203,7 @@ jobs:
         if: ${{ !cancelled() && needs.select.outputs.keyless != '' && steps.build.outcome == 'success' }}
         run: |
           npx vite preview --port "$PREVIEW_PORT" --strictPort > preview-keyless.log 2>&1 &
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             curl -sf "http://127.0.0.1:$PREVIEW_PORT/" > /dev/null && exit 0
             sleep 2
           done
@@ -245,7 +245,7 @@ jobs:
         # END GENERATED keyed-preview-env
         run: |
           npx vite preview --port "$KEYED_PREVIEW_PORT" --strictPort > preview-keyed.log 2>&1 &
-          for attempt in $(seq 1 90); do
+          for _ in $(seq 1 90); do
             curl -sf "http://127.0.0.1:$KEYED_PREVIEW_PORT/" > /dev/null && exit 0
             sleep 2
           done
