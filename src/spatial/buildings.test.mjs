@@ -180,6 +180,7 @@ test('explicit map commands stay local while open-ended questions remain model q
   assert.equal(spatialQuestionKind('How far apart are these?'), 'distance');
   assert.equal(spatialQuestionKind('Why is this building so tall?'), null);
   assert.equal(spatialQuestionKind('Do not color these by use'), null);
+  assert.equal(spatialQuestionKind('Color these by use' + '!'.repeat(100_000)), 'use');
 });
 test('two-building comparison is a bounded horizontal center distance', () => {
   const { records } = parseBuildings({

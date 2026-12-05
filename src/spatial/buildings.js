@@ -20,12 +20,21 @@ export function distanceM(a, b) {
   return R * 2 * Math.asin(Math.sqrt(Math.min(1, x)));
 }
 
+function stripTrailingQuestionPunctuation(value) {
+  let end = value.length;
+  while (end > 0) {
+    const char = value[end - 1];
+    if (char !== '?' && char !== '!' && char !== '.') break;
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 /** Explicit map commands are local; open-ended questions go to the analyst. */
 export function spatialQuestionKind(question) {
-  const q = String(question)
-    .trim()
-    .toLowerCase()
-    .replace(/[?.!]+$/g, '');
+  const q = stripTrailingQuestionPunctuation(
+    String(question).trim().toLowerCase(),
+  );
   if (
     /^(please )?(colou?r|highlight)( these| them| buildings| the buildings)? by (use|type|category)$/.test(
       q,
