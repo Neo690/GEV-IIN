@@ -245,11 +245,17 @@ try {
     `alt ${replayed.alt.toFixed(1)} vs ${take.last[3]}`);
   await phone.close();
 
+  // Trust the local CA the app publishes; never disable TLS verification.
+  const caResponse = await fetch(`${BASE}/api/vcam/ca.crt`);
+  if (!caResponse.ok)
+    throw new Error(`Local CA unavailable (${caResponse.status})`);
+  const ca = Buffer.from(await caResponse.arrayBuffer());
+
   // 4. A scripted 6DoF phone: translation follows the motion scale.
   const join = await new Promise((resolve) => {
     const request = https.request(
       `https://127.0.0.1:${pairing.state.port}/api/join`,
-      { method: 'POST', rejectUnauthorized: false, headers: { 'Content-Type': 'application/json' } },
+      { method: 'POST', ca, headers: { 'Content-Type': 'application/json' } },
       (response) => {
         let body = '';
         response.on('data', (chunk) => (body += chunk));
@@ -264,7 +270,7 @@ try {
     const { phoneKey } = JSON.parse(join.body);
     sixDof = new WebSocket(`wss://127.0.0.1:${pairing.state.port}/ws?key=${phoneKey}`, {
       origin: `https://127.0.0.1:${pairing.state.port}`,
-      rejectUnauthorized: false,
+      ca,
     });
     await new Promise((resolve, reject) => {
       sixDof.once('open', resolve);

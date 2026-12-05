@@ -28,10 +28,10 @@ const HOST_GRACE_MS = 60000;
 const MAX_SESSIONS = 4;
 
 const randomKey = () => crypto.randomBytes(24).toString('base64url');
-function pairingCode(randomBytes = crypto.randomBytes) {
-  const bytes = randomBytes(PAIRING_CODE_LENGTH);
+function pairingCode() {
   let code = '';
-  for (const byte of bytes) code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+  for (let i = 0; i < PAIRING_CODE_LENGTH; i++)
+    code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
   return code;
 }
 const sameSecret = (a, b) => {
