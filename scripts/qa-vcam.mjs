@@ -24,6 +24,7 @@
  *   node scripts/qa-vcam.mjs
  */
 import fs from 'node:fs';
+import { X509Certificate } from 'node:crypto';
 import https from 'node:https';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
@@ -250,6 +251,8 @@ try {
   if (!caResponse.ok)
     throw new Error(`Local CA unavailable (${caResponse.status})`);
   const ca = Buffer.from(await caResponse.arrayBuffer());
+  if (new X509Certificate(ca).fingerprint256 !== pairing.state.caFingerprint)
+    throw new Error('Local CA does not match the pairing session');
 
   // 4. A scripted 6DoF phone: translation follows the motion scale.
   const join = await new Promise((resolve) => {
