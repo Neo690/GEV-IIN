@@ -23,6 +23,8 @@
     "electron-updater": "^6.8.11"
   },
   "overrides": {
-    "tar": "^8.0.0"
+    "tar": "^8.0.0",
+    "minimatch@9": "^11.0.8",
+    "minimatch@10": "^11.0.8"
   }
 }
