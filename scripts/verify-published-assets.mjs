@@ -27,7 +27,9 @@
  *            install whichever one the user downloads.
  *   ios      with no Apple signing secrets configured, `ios-latest` must carry
  *            no `.ipa` at all: a stale one is installable-looking and cannot be
- *            rebuilt. With the secrets configured, the `.ipa` must exist.
+ *            rebuilt. With the secrets configured, `gev-iin.ipa` must exist and
+ *            no other `.ipa` may sit beside it for the same reason as the other
+ *            rolling channels.
  *   all      `provenance.json` names the notes' commit and version and the
  *            downloaded bundle's size and SHA-256; `sbom.cdx.json` hashes to
  *            the value inside the manifest, is CycloneDX for that release, and
@@ -1122,7 +1124,7 @@ export function verifyIos({ release = null, appleSigning = 'unknown' } = {}) {
   // A rolling release can carry an older .ipa beside the current one. It is
   // never downloaded by the updater, but leaving it there would let a manual
   // install take a build this gate never checked.
-  const stale = ipas.filter((asset) => asset.name !== spec.assetName);
+  const stale = staleCopies(release, spec.assetName, '.ipa');
   return [
     check(
       'ipa.present',
@@ -1135,7 +1137,7 @@ export function verifyIos({ release = null, appleSigning = 'unknown' } = {}) {
       'ipa.stale',
       stale.length ? 'fail' : 'pass',
       stale.length
-        ? `${spec.tag} still carries ${stale.map((asset) => asset.name).join(', ')} beside ${spec.assetName}; remove every older .ipa`
+        ? `${spec.tag} still carries ${stale.join(', ')} beside ${spec.assetName}; remove every older .ipa`
         : `no older .ipa is published beside ${spec.assetName}`,
     ),
   ];
