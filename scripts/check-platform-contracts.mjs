@@ -128,6 +128,19 @@ function workflowPaths(text) {
     : [];
 }
 
+/**
+ * The paths one event watches. `workflowPaths` reads the first list in the
+ * file, which is the push trigger; a pull-request build has its own list, and
+ * that list is what decides whether a pull request builds before merge.
+ */
+function eventPaths(text, event) {
+  const block = new RegExp(
+    `^  ${event}:[\\s\\S]*?(?=^  [a-z_]+:|^\\S)`,
+    'm',
+  ).exec(text)?.[0];
+  return block ? workflowPaths(block) : [];
+}
+
 function updateChannelTags(text) {
   return [...text.matchAll(/\btag:\s*'([^']+)'/g)].map((match) => match[1]);
 }
@@ -330,6 +343,33 @@ export function evaluatePlatformContracts(files) {
           : `${channel.workflow} watches every shared bundle input and its own shell`,
       ),
     );
+
+    if (platform === 'windows') {
+      const pullRequestPaths = eventPaths(workflow, 'pull_request');
+      const missing = declaredPaths.filter(
+        (declared) => !pullRequestPaths.includes(declared),
+      );
+      const extra = pullRequestPaths.filter(
+        (watched) => !declaredPaths.includes(watched),
+      );
+      const sameOrder =
+        pullRequestPaths.join('\n') === declaredPaths.join('\n');
+      const mirrored = missing.length === 0 && extra.length === 0 && sameOrder;
+      // Name what differs, not the whole list: a bare "different inputs" made
+      // the reader diff two lists by eye, and read the same whether a pull
+      // request was missing an input or watching one the push never did.
+      const detail =
+        pullRequestPaths.length === 0
+          ? `${channel.workflow} has no pull_request paths: a pull request never builds the installer`
+          : missing.length > 0
+            ? `${channel.workflow} would not rebuild on a pull request after: ${missing.join(', ')}`
+            : extra.length > 0
+              ? `${channel.workflow} watches on a pull request what the push does not: ${extra.join(', ')}`
+              : sameOrder
+                ? `${channel.workflow} builds the same inputs on a pull request as on a push`
+                : `${channel.workflow} watches the same pull-request inputs in a different order`;
+      checks.push(check('publish.windows.pr-paths', mirrored, detail));
+    }
   }
 
   const androidGradle = textOf(files, 'android/app/build.gradle');
