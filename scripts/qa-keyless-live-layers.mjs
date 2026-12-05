@@ -15,10 +15,13 @@
  *                 /status probe confirmed configured=false (e.g. Overpass with
  *                 no OVERPASS_UPSTREAMS) and the layer said so cleanly.
  *   EXTERNAL      the layer failed because its declared upstream did: a scoped
- *                 /api prefix returned 429/502/503/504 or the request failed.
- *                 A bare 500 is not proof and stays FAIL. A missing or rejected
- *                 credential also stays FAIL. This is evidence-based; a matching
- *                 error string alone is not enough.
+ *                 evidence prefix (an app /api route, or a direct provider URL
+ *                 for a browser-direct layer) returned 429/502/503/504 or the
+ *                 request failed. A direct-provider URL is re-probed server-side
+ *                 so a healthy upstream plus a browser-only CORS failure stays
+ *                 FAIL, not a false green. A bare 500 is not proof. A missing
+ *                 or rejected credential also stays FAIL. This is evidence-based;
+ *                 a matching error string alone is not enough.
  *   FAIL          the app failed, returned a silent zero, contradicted its
  *                 capability probe, or surfaced an error with no declared
  *                 external cause.
@@ -121,7 +124,8 @@ const C = {
  * - expect.min is the number of rows a healthy keyless source provides.
  * - externalFailure says an outage of that provider is a classified EXTERNAL
  *   outcome, not an app failure. apiPrefix scopes the evidence to the app route
- *   that proxies that provider.
+ *   that proxies that provider, or to the direct https URL of a browser-read
+ *   provider; the latter is confirmed by a server-side probe before it counts.
  * - allowEmpty says a zero-row feed is legitimate only when the layer marks
  *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
  * - unconfigured says the layer is opt-in, and names the capability probe that
@@ -745,6 +749,75 @@ const minRows = (layer) => Number(layer.expect?.min ?? 1);
 
 const TRANSIENT_UPSTREAM_STATUSES = new Set([429, 502, 503, 504]);
 
+/**
+ * A direct-provider failure is only external when a server-side probe agrees.
+ * The browser cannot tell an upstream 502 from an app-side CORS regression;
+ * Node can read the status and the provider's CORS header, so it decides.
+ * Pure and exported for the unit test.
+ */
+export function directProviderProbeVerdict({
+  error = null,
+  status = null,
+  allowOrigin = null,
+  appOrigin = '',
+} = {}) {
+  if (error) return { external: true, reason: `probe failed: ${error}` };
+  const code = Number(status);
+  if (code === 429 || code >= 500)
+    return { external: true, reason: `probe answered HTTP ${code}` };
+  if (code >= 200 && code < 400) {
+    const allowed = allowOrigin === '*' || allowOrigin === appOrigin;
+    return allowed
+      ? {
+          external: false,
+          reason: `upstream answered HTTP ${code} with CORS ${allowOrigin}`,
+        }
+      : {
+          external: true,
+          reason: `upstream answered HTTP ${code} without an allowed CORS header`,
+        };
+  }
+  return { external: false, reason: `probe answered HTTP ${code}` };
+}
+
+async function confirmDirectProviderOutage(
+  layer,
+  evidence,
+  {
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    appOrigin = APP_ORIGIN,
+  } = {},
+) {
+  const prefix = layer.externalFailure?.apiPrefix || '';
+  if (!/^https:\/\//.test(prefix)) return { external: true };
+  const hit = (evidence || []).find(
+    (entry) =>
+      String(entry?.url || '').startsWith(prefix) &&
+      (TRANSIENT_UPSTREAM_STATUSES.has(Number(entry.status)) ||
+        Boolean(entry.error)),
+  );
+  if (!hit) return { external: false, reason: 'no provider URL to probe' };
+  try {
+    const response = await fetchImpl(hit.url, {
+      headers: { Origin: appOrigin },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const verdict = directProviderProbeVerdict({
+      status: response.status,
+      allowOrigin: response.headers.get('access-control-allow-origin'),
+      appOrigin,
+    });
+    await response.body?.cancel?.().catch?.(() => {});
+    return verdict;
+  } catch (error) {
+    return {
+      external: true,
+      reason: `probe failed: ${String(error?.message || error)}`,
+    };
+  }
+}
+
 function externalEvidence(layer, evidence) {
   const prefix = layer.externalFailure?.apiPrefix || '';
   const hits = (Array.isArray(evidence) ? evidence : []).filter(
@@ -1066,6 +1139,20 @@ async function waitForOutcome(
       errorOverride: enableResult?.error || null,
     });
   }
+  if (verdict.status === 'EXTERNAL') {
+    const probe = await confirmDirectProviderOutage(
+      layer,
+      apiFailures.slice(evidenceStart),
+    );
+    if (!probe.external) {
+      verdict = {
+        ...verdict,
+        status: 'FAIL',
+        reason: `${verdict.reason}; server-side probe contradicted it: ${probe.reason}`,
+        evidence: [],
+      };
+    }
+  }
   return { snapshot, verdict, durationMs: Date.now() - started };
 }
 
@@ -1320,7 +1407,7 @@ async function main() {
     page.on('response', (response) => {
       const rawUrl = response.url();
       const status = response.status();
-      if (status < 500) return;
+      if (status !== 429 && status < 500) return;
       const sameOriginApi =
         rawUrl.startsWith(APP_ORIGIN) && rawUrl.includes('/api/');
       if (!sameOriginApi && !scopedExternalUrl(rawUrl)) return;

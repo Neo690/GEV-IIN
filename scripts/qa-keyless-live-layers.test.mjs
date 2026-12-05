@@ -15,6 +15,7 @@ import {
   KEYLESS_CANARY_DECISIONS,
   KEYLESS_LAYERS,
   classifyLayerOutcome,
+  directProviderProbeVerdict,
   isCredentialFailure,
   validateKeylessInventory,
   validateKeylessManifest,
@@ -354,6 +355,32 @@ test('an EMSC 502 or CORS rejection is EXTERNAL, not an app failure', () => {
     { evidence: [] },
   );
   assert.equal(appFailure.status, 'FAIL');
+});
+
+test('a direct-provider probe separates an outage from an app CORS regression', () => {
+  assert.equal(directProviderProbeVerdict({ status: 502 }).external, true);
+  assert.equal(directProviderProbeVerdict({ status: 429 }).external, true);
+  assert.equal(
+    directProviderProbeVerdict({ error: 'ECONNRESET' }).external,
+    true,
+  );
+  assert.equal(
+    directProviderProbeVerdict({ status: 200, allowOrigin: '*' }).external,
+    false,
+  );
+  assert.equal(
+    directProviderProbeVerdict({
+      status: 200,
+      allowOrigin: 'http://127.0.0.1:4173',
+      appOrigin: 'http://127.0.0.1:4173',
+    }).external,
+    false,
+  );
+  assert.equal(
+    directProviderProbeVerdict({ status: 200, allowOrigin: null }).external,
+    true,
+  );
+  assert.equal(directProviderProbeVerdict({ status: 403 }).external, false);
 });
 
 test('a declared external error without scoped transient evidence is a FAIL', () => {
