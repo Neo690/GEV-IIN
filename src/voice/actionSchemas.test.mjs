@@ -31,7 +31,7 @@ test('spatial selection exposes only explicit bounded actions', () => {
   ]);
   assert.deepEqual(tool.parameters.required, ['action']);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.match(tool.description, /explicitly selected/);
+  assert.match(tool.description, /selected or drawn/);
 });
 
 test('the complete Realtime tool payload pins the manifest-generated layer release', () => {

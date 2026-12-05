@@ -1,5 +1,5 @@
 import * as Cesium from 'cesium';
-import { t, tn } from '../i18n/index.js';
+import { formatNumber, t, tn } from '../i18n/index.js';
 import { claimPointer, releasePointer } from '../data/inputOwnership.js';
 import { pickWorldFromScreen } from '../annotations/annotationResolver.js';
 import { fetchSpatialBuildings } from '../sources/spatialBuildings.js';
@@ -24,8 +24,7 @@ const el = (tag, cls, text) => {
   if (text !== undefined) node.textContent = text;
   return node;
 };
-const number = (n) =>
-  new Intl.NumberFormat('en', { maximumFractionDigits: 0 }).format(n);
+const number = (n) => formatNumber(n, { maximumFractionDigits: 0 });
 
 /** A bounded spatial workspace. Owns its listeners, pointer lease, requests and render data. */
 export function initSpatialWorkspace({ viewer }) {
@@ -33,7 +32,7 @@ export function initSpatialWorkspace({ viewer }) {
   const root = el('section', 'spatial-workspace');
   root.id = 'spatial-workspace';
   root.setAttribute('aria-label', t('Spatial conversation'));
-  // i18n-ignore: every visible string is translated through t() below.
+  // i18n-ignore: the static shell below is translated through t().
   root.innerHTML = `<button class="spatial-launch" aria-expanded="false"><span class="spatial-orb" aria-hidden="true"></span>${t('Ask the world')} <span class="spatial-key" translate="no">3D</span></button>
     <div class="spatial-panel" hidden>
       <header><div><div class="spatial-eyebrow" translate="no">GOD’S EYE VIEW / SPATIAL</div><h2>${t('Make the world your context.')}</h2></div><button class="spatial-close" aria-label="${t('Close spatial workspace')}">×</button></header>
@@ -181,10 +180,10 @@ export function initSpatialWorkspace({ viewer }) {
     evidence();
   }
   function setSelection(ids, label) {
-    const t = performance.now();
+    const started = performance.now();
     selected = ids;
     updateScope(label);
-    metrics.selections.push(performance.now() - t);
+    metrics.selections.push(performance.now() - started);
     metrics.selections = metrics.selections.slice(-100);
   }
   function world(pixel) {

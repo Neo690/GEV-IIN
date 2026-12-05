@@ -3544,5 +3544,6 @@
   "Select a loaded building or draw an area.": "Sélectionnez un bâtiment chargé ou dessinez une zone.",
   "Selection changed · previous answer": "Sélection modifiée · réponse précédente",
   "Finish the active drawing tool first.": "Terminez d’abord l’outil de dessin actif.",
-  "Finish the active drawing tool before opening spatial questions": "Terminez l’outil de dessin actif avant d’ouvrir les questions spatiales"
+  "Finish the active drawing tool before opening spatial questions": "Terminez l’outil de dessin actif avant d’ouvrir les questions spatiales",
+  "Spatial selection": "Sélection spatiale"
 }

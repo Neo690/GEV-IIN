@@ -3390,5 +3390,6 @@
   "Select a loaded building or draw an area.": "选择一个已加载的建筑或绘制区域。",
   "Selection changed · previous answer": "选择已更改 · 之前的回答",
   "Finish the active drawing tool first.": "请先完成当前绘图工具。",
-  "Finish the active drawing tool before opening spatial questions": "打开空间问题前，请先完成当前绘图工具。"
+  "Finish the active drawing tool before opening spatial questions": "打开空间问题前，请先完成当前绘图工具。",
+  "Spatial selection": "空间选择"
 }

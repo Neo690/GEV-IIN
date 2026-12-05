@@ -3775,5 +3775,6 @@
   "Select a loaded building or draw an area.": "حدد مبنى محمّلًا أو ارسم منطقة.",
   "Selection changed · previous answer": "تم تغيير التحديد · الإجابة السابقة",
   "Finish the active drawing tool first.": "أنهِ أداة الرسم النشطة أولًا.",
-  "Finish the active drawing tool before opening spatial questions": "أنهِ أداة الرسم النشطة قبل فتح الأسئلة المكانية"
+  "Finish the active drawing tool before opening spatial questions": "أنهِ أداة الرسم النشطة قبل فتح الأسئلة المكانية",
+  "Spatial selection": "تحديد مكاني"
 }

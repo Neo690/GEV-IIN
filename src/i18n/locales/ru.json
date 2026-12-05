@@ -3621,5 +3621,6 @@
   "Select a loaded building or draw an area.": "Выберите загруженное здание или нарисуйте область.",
   "Selection changed · previous answer": "Выбор изменён · предыдущий ответ",
   "Finish the active drawing tool first.": "Сначала завершите активный инструмент рисования.",
-  "Finish the active drawing tool before opening spatial questions": "Завершите активный инструмент рисования, прежде чем открывать пространственные вопросы"
+  "Finish the active drawing tool before opening spatial questions": "Завершите активный инструмент рисования, прежде чем открывать пространственные вопросы",
+  "Spatial selection": "Пространственный выбор"
 }
