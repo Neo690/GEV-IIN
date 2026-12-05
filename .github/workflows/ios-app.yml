@@ -309,6 +309,8 @@ jobs:
             -s \
             -k "$KEYCHAIN_PASSWORD" \
             "$KEYCHAIN" >/dev/null
+          # The existing keychains are separate arguments, by design.
+          # shellcheck disable=SC2046
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           IDENTITIES="$(security find-identity -v -p codesigning "$KEYCHAIN")"
           echo "$IDENTITIES"
