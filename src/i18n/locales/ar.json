@@ -3729,5 +3729,13 @@
   "The update could not be installed: {message}": "تعذّر تثبيت التحديث: {message}",
   "Restarting to apply the update…": "جارٍ إعادة التشغيل لتطبيق التحديث…",
   "HUD windows": "نوافذ HUD",
-  "Put the HUD windows back where the layout places them": "أعد نوافذ HUD إلى مواضعها التي يحددها التخطيط"
+  "Put the HUD windows back where the layout places them": "أعد نوافذ HUD إلى مواضعها التي يحددها التخطيط",
+  "Rain radar · Global": "رادار المطر · العالم",
+  "Global · where radars exist": "العالم · حيث توجد رادارات",
+  "US (NOAA)": "الولايات المتحدة (NOAA)",
+  "Global (RainViewer)": "العالم (RainViewer)",
+  "NOAA MRMS, contiguous US, about 4-minute updates": "NOAA MRMS، الولايات المتحدة المتصلة، تحديثات كل 4 دقائق تقريبًا",
+  "RainViewer global composite from national radar networks, past 2 hours": "مركّب RainViewer العالمي من شبكات الرادار الوطنية، آخر ساعتين",
+  "Global · where radars exist · gaps ≠ no rain": "العالم · حيث توجد رادارات · الفجوات ≠ لا مطر",
+  "RainViewer global radar composite (dBZ). Coverage follows national radar networks; a gap does not mean no rain.": "مركّب رادار RainViewer العالمي (dBZ). تتبع التغطية شبكات الرادار الوطنية؛ والفجوة لا تعني عدم وجود مطر."
 }

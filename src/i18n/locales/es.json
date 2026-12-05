@@ -3501,5 +3501,13 @@
   "The update could not be installed: {message}": "La actualización no se pudo instalar: {message}",
   "Restarting to apply the update…": "Reiniciando para aplicar la actualización…",
   "HUD windows": "Ventanas del HUD",
-  "Put the HUD windows back where the layout places them": "Devolver las ventanas del HUD a donde las coloca el diseño"
+  "Put the HUD windows back where the layout places them": "Devolver las ventanas del HUD a donde las coloca el diseño",
+  "Rain radar · Global": "Radar de lluvia · Global",
+  "Global · where radars exist": "Global · donde existen radares",
+  "US (NOAA)": "EE. UU. (NOAA)",
+  "Global (RainViewer)": "Mundial (RainViewer)",
+  "NOAA MRMS, contiguous US, about 4-minute updates": "NOAA MRMS, EE. UU. contiguos, actualizaciones cada 4 minutos aproximadamente",
+  "RainViewer global composite from national radar networks, past 2 hours": "Compuesto global de RainViewer a partir de redes de radar nacionales, últimas 2 horas",
+  "Global · where radars exist · gaps ≠ no rain": "Global · donde existen radares · huecos ≠ sin lluvia",
+  "RainViewer global radar composite (dBZ). Coverage follows national radar networks; a gap does not mean no rain.": "Compuesto radar global de RainViewer (dBZ). La cobertura sigue las redes de radar nacionales; un hueco no significa que no llueva."
 }
