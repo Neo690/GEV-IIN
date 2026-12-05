@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { transformWithEsbuild } from 'vite';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
 import { BillboardCollection, Color, PointPrimitive } from 'cesium';
 import {
   syncCyberSonarAnimation,
@@ -25,16 +25,27 @@ import {
 } from './cyberSonar.js';
 
 test('production-transformed sonar defaults retain the document method receiver', async () => {
-  const source = await readFile(
-    new URL('./cyberSonar.js', import.meta.url),
-    'utf8',
-  );
-  const { code } = await transformWithEsbuild(source, 'cyberSonar.js', {
-    target: 'es2019',
-    minify: true,
+  // A real production build, through the Oxc minifier Vite 8 uses for client
+  // builds (build.minify defaults to 'oxc'), so a rewrite that loses the
+  // document method receiver fails here instead of in the browser.
+  const result = await build({
+    configFile: false,
+    logLevel: 'silent',
+    build: {
+      write: false,
+      minify: 'oxc',
+      rollupOptions: {
+        input: fileURLToPath(new URL('./cyberSonar.js', import.meta.url)),
+        preserveEntrySignatures: 'strict',
+        output: { format: 'es' },
+      },
+    },
   });
+  const { output } = Array.isArray(result) ? result[0] : result;
+  const chunk = output.find((item) => item.type === 'chunk');
+  assert.ok(!chunk.code.includes('/**'), 'the chunk is minified');
   const compiled = await import(
-    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+    `data:text/javascript;base64,${Buffer.from(chunk.code).toString('base64')}`
   );
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const hud = { classList: { contains: (name) => name === 'active' } };
