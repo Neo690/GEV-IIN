@@ -1,0 +1,1 @@
+Throwaway probe: this file exists only to prove the Windows installer workflow triggers on a data-only change. The pull request adding it is closed unmerged.
