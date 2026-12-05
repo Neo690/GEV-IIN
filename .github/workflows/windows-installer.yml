@@ -7,10 +7,11 @@ on:
   push:
     branches: [android-shell, main]
     # Only what the installer is made of: the client bundle's sources, the shell
-    # in desktop/, and the dependency manifest. Use `workflow_dispatch` to force
-    # a build after touching this file.
+    # in desktop/, the payload data under data/, and the dependency manifest.
+    # Use `workflow_dispatch` to force a build after touching this file.
     paths:
       - 'desktop/**'
+      - 'data/**'
       - 'src/**'
       - 'public/**'
       - 'build/**'
@@ -28,6 +29,7 @@ on:
     # bottom stays limited to pushes.
     paths:
       - 'desktop/**'
+      - 'data/**'
       - 'src/**'
       - 'public/**'
       - 'build/**'
