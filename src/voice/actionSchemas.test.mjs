@@ -34,6 +34,18 @@ test('spatial selection exposes only explicit bounded actions', () => {
   assert.match(tool.description, /selected or drawn/);
 });
 
+test('the realtime prompt routes building questions to spatial_selection', () => {
+  const rule = realtimeInstructions()
+    .split('\n')
+    .find((line) => line.startsWith('SPATIAL:'));
+  assert.ok(rule);
+  assert.match(rule, /spatial_selection/);
+  assert.match(rule, /this\/these building\(s\)/);
+  assert.match(rule, /drawn area/);
+  assert.match(rule, /color_by_use/);
+  assert.match(rule, /recorded_height/);
+});
+
 test('the complete Realtime tool payload pins the manifest-generated layer release', () => {
   const digest = createHash('sha256')
     .update(
