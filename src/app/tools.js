@@ -1,6 +1,7 @@
 import { SceneDirector } from '../scenes/director.js';
 import { initAnnotations } from '../annotations/index.js';
 import { initDrawTool } from '../annotations/drawTool.js';
+import { initSpatialWorkspace } from '../spatial/workspace.js';
 import { initGeoFileImport } from '../ui/geoFileImport.js';
 import { initImageryBoxTool } from '../ui/imageryBoxTool.js';
 import { createRecentImageryPanel } from '../ui/recentImagery.js';
@@ -106,6 +107,8 @@ export function createApplicationTools({
   // lifetime rather than to whoever last pressed the button.
   const drawTool = initDrawTool({ viewer, annotations });
   defer(() => drawTool?.destroy());
+  const spatialWorkspace = initSpatialWorkspace({ viewer });
+  defer(() => spatialWorkspace?.destroy());
   // DISPLAY ▸ Import: the person's own GeoJSON/KML/KMZ/GPX files, each its
   // own data source. They live for the page session, so the application
   // lifetime removes them and the drop listeners on the viewer container.
@@ -223,6 +226,7 @@ export function createApplicationTools({
     sceneDirector,
     mapStackController,
     annotations,
+    spatialWorkspace,
     weatherEffects,
     cockpitCloudEffects,
     getRenderGovernorDiagnostics,
@@ -246,6 +250,7 @@ export function createApplicationTools({
     dataManager,
     sceneDirector,
     annotations,
+    spatialWorkspace,
   });
   defer(() => {
     voiceCommands.stop({ removeUi: true });

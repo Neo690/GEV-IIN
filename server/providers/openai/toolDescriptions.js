@@ -4,6 +4,9 @@ import {
 } from '../../../src/voice/layerManifest.js';
 
 export const ACTION_DESCRIPTIONS = {
+  spatial_selection: {
+    description: 'Read selected or drawn buildings; does not move the map.',
+  },
   fly_to_location: {
     description:
       'Fly the GEV IIN camera to a known city, geocoded country/region/city/landmark, or explicit WGS84 coordinate. Countries/cities frame the whole place; landmarks/buildings use close framing.',
