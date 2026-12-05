@@ -99,6 +99,7 @@
     "Techno",
     "Trance",
     "USB {rate} msg/s",
+    "VCAM",
     "VISUAL",
     "VS",
     "WHOT/BHOT",
@@ -134,8 +135,7 @@
     "ΔE",
     "ΔN",
     "▲ {frp} MW",
-    "Overpass Turbo",
-    "VCAM"
+    "Overpass Turbo"
   ],
   "ru": [
     "ACLED",
@@ -205,6 +205,7 @@
     "Techno",
     "Trance",
     "USB {rate} msg/s",
+    "VCAM",
     "WHOT/BHOT",
     "Windows",
     "dB",
@@ -235,6 +236,7 @@
   ],
   "fr": [
     "1090 MHz",
+    "1:100 DRONE",
     "978 MHz UAT",
     "ACLED",
     "AIS: {name}",
@@ -386,6 +388,7 @@
     "Tram",
     "Trance",
     "USB {rate} msg/s",
+    "VCAM",
     "V/S {rate} FPM",
     "VISUAL PRESETS",
     "VOLUME",
@@ -485,6 +488,7 @@
     "TCA",
     "Tokyo",
     "USB {rate} msg/s",
+    "VCAM",
     "VISUAL PRESETS",
     "VS",
     "WHOT/BHOT",
