@@ -334,13 +334,16 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (!arg.startsWith('--')) throw new Error(`unexpected argument ${arg}`);
-    const key = arg.slice(2);
-    const value = argv[index + 1];
-    if (!value || value.startsWith('--')) {
+    const raw = arg.slice(2);
+    const separator = raw.indexOf('=');
+    const key = separator === -1 ? raw : raw.slice(0, separator);
+    const inline = separator === -1 ? undefined : raw.slice(separator + 1);
+    const value = inline ?? argv[index + 1];
+    if (value === undefined || value === '' || (inline === undefined && value.startsWith('--'))) {
       throw new Error(`--${key} needs a value`);
     }
     values[key] = value;
-    index += 1;
+    if (inline === undefined) index += 1;
   }
   return values;
 }

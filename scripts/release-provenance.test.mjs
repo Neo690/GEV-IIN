@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   PROVENANCE_SCHEMA_VERSION,
@@ -8,6 +10,8 @@ import {
   mergeSbomComponents,
   sha256,
 } from './release-provenance.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 const BUNDLE = {
   name: 'gods-eye-view.apk',
@@ -118,4 +122,15 @@ test('the manifest ties the bundle, the SBOM and the schema version together', (
     sha256: 'a'.repeat(64),
     components: 7,
   });
+});
+
+test('the CLI accepts the --key=value form its usage documents', () => {
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/release-provenance.mjs', '--platform=windows'],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /missing --release/);
+  assert.doesNotMatch(result.stderr, /platform=windows needs a value/);
 });
