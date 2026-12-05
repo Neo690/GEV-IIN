@@ -1,4 +1,5 @@
 import * as Cesium from 'cesium';
+import { t, tn } from '../i18n/index.js';
 import { claimPointer, releasePointer } from '../data/inputOwnership.js';
 import { pickWorldFromScreen } from '../annotations/annotationResolver.js';
 import { fetchSpatialBuildings } from '../sources/spatialBuildings.js';
@@ -31,24 +32,25 @@ export function initSpatialWorkspace({ viewer }) {
   if (!viewer) return null;
   const root = el('section', 'spatial-workspace');
   root.id = 'spatial-workspace';
-  root.setAttribute('aria-label', 'Spatial conversation');
-  root.innerHTML = `<button class="spatial-launch" aria-expanded="false"><span class="spatial-orb" aria-hidden="true"></span>Ask the world <span class="spatial-key">3D</span></button>
+  root.setAttribute('aria-label', t('Spatial conversation'));
+  // i18n-ignore: every visible string is translated through t() below.
+  root.innerHTML = `<button class="spatial-launch" aria-expanded="false"><span class="spatial-orb" aria-hidden="true"></span>${t('Ask the world')} <span class="spatial-key" translate="no">3D</span></button>
     <div class="spatial-panel" hidden>
-      <header><div><div class="spatial-eyebrow">GOD’S EYE VIEW / SPATIAL</div><h2>Make the world your context.</h2></div><button class="spatial-close" aria-label="Close spatial workspace">×</button></header>
+      <header><div><div class="spatial-eyebrow" translate="no">GOD’S EYE VIEW / SPATIAL</div><h2>${t('Make the world your context.')}</h2></div><button class="spatial-close" aria-label="${t('Close spatial workspace')}">×</button></header>
       <div class="spatial-body">
-        <p class="spatial-intro">Point to a building. Shift-click to compare. Draw around a block.</p>
-        <div class="spatial-toolbar"><button data-action="load" class="spatial-primary">Load buildings here</button><button data-action="draw">Draw area</button><button data-action="all">Select loaded</button></div>
-        <div class="spatial-draw-tools" hidden><span>Drag an outline or click corners.</span><button data-action="finish">Finish</button><button data-action="cancel">Cancel</button></div>
-        <p class="spatial-status" role="status" aria-live="polite">Explore a neighborhood, then load its buildings.</p>
-        <div class="spatial-scope"><span class="spatial-orb" aria-hidden="true"></span><div><strong class="spatial-scope-name">No selection yet</strong><span class="spatial-scope-detail">Your question will stay attached to this place.</span></div><button data-action="clear" aria-label="Clear selection">×</button></div>
-        <label class="spatial-rule" hidden>Include buildings <select aria-label="Building selection rule"><option value="intersects">touching the outline</option><option value="inside">fully inside the outline</option></select></label>
-        <div class="spatial-suggestions"><button data-question="overview">What’s here?</button><button data-question="use">Color by use</button><button data-question="height">Which is tallest?</button></div>
-        <form class="spatial-question"><label class="spatial-sr" for="spatial-question-input">Ask about your selection</label><textarea id="spatial-question-input" rows="2" maxlength="1200" placeholder="Ask about this building or area…"></textarea><button type="submit" aria-label="Ask about selection">↑</button></form>
-        <div class="spatial-answer" aria-live="polite" aria-label="Spatial answer" hidden><div class="spatial-answer-meta"></div><p class="spatial-answer-text"></p><button data-action="refresh" hidden>Refresh for this selection</button></div>
+        <p class="spatial-intro">${t('Point to a building. Shift-click to compare. Draw around a block.')}</p>
+        <div class="spatial-toolbar"><button data-action="load" class="spatial-primary">${t('Load buildings here')}</button><button data-action="draw">${t('Draw area')}</button><button data-action="all">${t('Select loaded')}</button></div>
+        <div class="spatial-draw-tools" hidden><span>${t('Drag an outline or click corners.')}</span><button data-action="finish">${t('Finish')}</button><button data-action="cancel">${t('Cancel')}</button></div>
+        <p class="spatial-status" role="status" aria-live="polite">${t('Explore a neighborhood, then load its buildings.')}</p>
+        <div class="spatial-scope"><span class="spatial-orb" aria-hidden="true"></span><div><strong class="spatial-scope-name">${t('No selection yet')}</strong><span class="spatial-scope-detail">${t('Your question will stay attached to this place.')}</span></div><button data-action="clear" aria-label="${t('Clear selection')}">×</button></div>
+        <label class="spatial-rule" hidden><span>${t('Include buildings')}</span> <select aria-label="${t('Building selection rule')}"><option value="intersects">${t('touching the outline')}</option><option value="inside">${t('fully inside the outline')}</option></select></label>
+        <div class="spatial-suggestions"><button data-question="overview">${t('What’s here?')}</button><button data-question="use">${t('Color by use')}</button><button data-question="height">${t('Which is tallest?')}</button></div>
+        <form class="spatial-question"><label class="spatial-sr" for="spatial-question-input">${t('Ask about your selection')}</label><textarea id="spatial-question-input" rows="2" maxlength="1200" placeholder="${t('Ask about this building or area…')}"></textarea><button type="submit" aria-label="${t('Ask about selection')}">↑</button></form>
+        <div class="spatial-answer" aria-live="polite" aria-label="${t('Spatial answer')}" hidden><div class="spatial-answer-meta"></div><p class="spatial-answer-text"></p><button data-action="refresh" hidden>${t('Refresh for this selection')}</button></div>
         <div class="spatial-legend" hidden></div>
-        <p class="spatial-height-key" hidden><i aria-hidden="true"></i>Hatched volumes have estimated display heights.</p>
-        <details class="spatial-evidence"><summary>Inspect evidence <span class="spatial-evidence-count">0</span></summary><div class="spatial-metrics"></div><div class="spatial-evidence-list"></div><p class="spatial-evidence-limit"></p></details>
-        <p class="spatial-coverage">OpenStreetMap geometry and tags. Unrecorded heights are estimates for display only.</p>
+        <p class="spatial-height-key" hidden><i aria-hidden="true"></i>${t('Hatched volumes have estimated display heights.')}</p>
+        <details class="spatial-evidence"><summary>${t('Inspect evidence')} <span class="spatial-evidence-count">0</span></summary><div class="spatial-metrics"></div><div class="spatial-evidence-list"></div><p class="spatial-evidence-limit"></p></details>
+        <p class="spatial-coverage">${t('OpenStreetMap geometry and tags. Unrecorded heights are estimates for display only.')}</p>
       </div>
     </div>`;
   document.body.append(root);
@@ -108,14 +110,20 @@ export function initSpatialWorkspace({ viewer }) {
   function evidence() {
     const f = facts();
     q('.spatial-evidence-count').textContent = number(f.count);
-    q('.spatial-metrics').textContent =
-      `${number(f.footprintM2)} m² mapped footprint · ${f.knownHeights}/${f.count} recorded heights`;
+    q('.spatial-metrics').textContent = t(
+      '{area} m² mapped footprint · {known}/{count} recorded heights',
+      {
+        area: number(f.footprintM2),
+        known: f.knownHeights,
+        count: f.count,
+      },
+    );
     const list = q('.spatial-evidence-list');
     list.replaceChildren();
     for (const r of selection().slice(0, 60)) {
       const row = el('div', 'spatial-evidence-row');
       const focus = el('button', '', r.name);
-      focus.title = 'Focus this building';
+      focus.title = t('Focus this building');
       focus.dataset.focus = r.id;
       const detail = el(
         'small',
@@ -126,14 +134,22 @@ export function initSpatialWorkspace({ viewer }) {
       link.href = `https://www.openstreetmap.org/${r.osmType}/${r.osmId}`;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.setAttribute('aria-label', `Open source for ${r.name}`);
+      link.setAttribute(
+        'aria-label',
+        t('Open source for {name}', { name: r.name }),
+      );
       row.append(focus, detail, link);
       list.append(row);
     }
     q('.spatial-evidence-limit').textContent =
       f.count > 60
-        ? `Showing 60 of ${number(f.count)} selected records. Summaries use every selected record.`
-        : 'Footprint areas are calculated from mapped geometry. Categories follow recorded building tags.';
+        ? t(
+            'Showing {shown} of {count} selected records. Summaries use every selected record.',
+            { shown: 60, count: number(f.count) },
+          )
+        : t(
+            'Footprint areas are calculated from mapped geometry. Categories follow recorded building tags.',
+          );
     q('.spatial-coverage').textContent = coverage();
   }
   function updateScope(label) {
@@ -143,12 +159,18 @@ export function initSpatialWorkspace({ viewer }) {
     focused = null;
     q('.spatial-scope-name').textContent = label;
     q('.spatial-scope-detail').textContent = selected.length
-      ? `${number(selected.length)} building${selected.length === 1 ? '' : 's'} selected · OSM evidence`
-      : 'Select a loaded building or draw an area.';
+      ? tn(
+          selected.length,
+          '{count} building selected · OSM evidence',
+          '{count} buildings selected · OSM evidence',
+          { count: number(selected.length) },
+        )
+      : t('Select a loaded building or draw an area.');
     q('.spatial-rule').hidden = !ring;
     if (answerRevision >= 0 && answerRevision !== revision) {
-      q('.spatial-answer-meta').textContent =
-        'Selection changed · previous answer';
+      q('.spatial-answer-meta').textContent = t(
+        'Selection changed · previous answer',
+      );
       q('.spatial-answer').classList.add('is-stale');
       q('[data-action="refresh"]').hidden = false;
     }
@@ -180,10 +202,10 @@ export function initSpatialWorkspace({ viewer }) {
     if (value) {
       lease = claimPointer('spatial');
       if (!lease) {
-        q('.spatial-launch').title = 'Finish the active drawing tool first.';
+        q('.spatial-launch').title = t('Finish the active drawing tool first.');
         q('.spatial-launch').setAttribute(
           'aria-label',
-          'Finish the active drawing tool before opening spatial questions',
+          t('Finish the active drawing tool before opening spatial questions'),
         );
         return;
       }
