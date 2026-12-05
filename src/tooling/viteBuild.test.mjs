@@ -3,11 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createServer as createHttpServer, request } from 'node:http';
 import path from 'node:path';
 import { build, createServer, preview } from 'vite';
 import {
+  API_CSP,
   BROWSER_CSP,
+  apiResponseHeadersPlugin,
   createBrowserViteConfig,
   escapeFsDenyPath,
 } from '../../build/vite.js';
@@ -446,4 +448,43 @@ test('every API response carries the API policy and nosniff on real dev and prev
       await server.close();
     }
   }
+});
+
+test('middlewareMode still carries the API policy on the responses it answers', async (t) => {
+  const root = await makeFixtureRoot('gev-api-middleware-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    path.join(root, 'index.html'),
+    '<!doctype html><title>Fixture</title>',
+  );
+  const vite = await createServer({
+    configFile: false,
+    envFile: false,
+    root,
+    logLevel: 'silent',
+    publicDir: false,
+    appType: 'custom',
+    server: {
+      middlewareMode: true,
+      hmr: false,
+      watch: null,
+      allowedHosts: ['localhost'],
+    },
+    plugins: [apiResponseHeadersPlugin()],
+  });
+  t.after(() => vite.close());
+  // No httpServer exists when the plugin installs here, so this exercises the
+  // middleware fallback. Vite's own Host refusal, answered before every
+  // middleware, is the one response that fallback cannot reach.
+  assert.equal(vite.httpServer, null);
+  const host = createHttpServer((req, res) => vite.middlewares(req, res));
+  await new Promise((resolve) => host.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => host.close(resolve)));
+  const response = await rawGet(host.address().port, '/api/nope');
+  assert.equal(response.status, 404);
+  assert.ok(
+    response.headers['content-security-policy'].startsWith(API_CSP),
+    response.headers['content-security-policy'],
+  );
+  assert.equal(response.headers['x-content-type-options'], 'nosniff');
 });

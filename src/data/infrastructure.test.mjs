@@ -194,9 +194,21 @@ test('consumer build includes only infrastructure code and resolves assets under
     'infrastructure.js',
     'infrastructureData.js',
     'infrastructureOverlayEntry.js',
+    // localGeojsonCore's click guard calls isPointerFree(). Rollup folded
+    // that call to true and dropped the guard, module and all; Rolldown keeps
+    // both (1.8 kB unminified, 115 B in the minified build), so the guard
+    // survives a consumer build. No other part of the app follows it in.
+    'inputOwnership.js',
     'localGeojsonCore.js',
     'localGeojsonLod.js',
   ]);
+  const pointerGuard = Object.entries(entry.modules).find(([id]) =>
+    id.endsWith('/inputOwnership.js'),
+  )?.[1];
+  assert.ok(
+    pointerGuard && pointerGuard.renderedLength > 0,
+    'the pointer guard keeps real code rather than being folded away',
+  );
   assert.deepEqual(
     entry.imports,
     ['cesium'],
