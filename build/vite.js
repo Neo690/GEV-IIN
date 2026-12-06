@@ -157,6 +157,7 @@ export function createBrowserViteConfig({
   googleApiKey,
   cesiumToken,
   mapillaryToken,
+  photonUrl,
   host = 'localhost',
   port = 4173,
   allowedHosts = DEFAULT_ALLOWED_HOSTS,
@@ -266,6 +267,10 @@ export function createBrowserViteConfig({
           }
         })(),
       ),
+      // Only when set: '' disables Photon in the browser, a URL replaces it.
+      ...(photonUrl === undefined
+        ? {}
+        : { 'import.meta.env.PHOTON_URL': JSON.stringify(String(photonUrl)) }),
     },
     build: { chunkSizeWarningLimit: 1500 },
   };

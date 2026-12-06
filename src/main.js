@@ -3,8 +3,12 @@ import { applyDegradedControls } from './app/degradedMode.js';
 import { guardStartup } from './app/startupGuard.js';
 import { describeError } from './standalone/errors.js';
 import { installInAppApi } from './data/inAppApi.js';
+import { photonEndpointSetting } from './keylessGeocoder.js';
 import { t } from './i18n/index.js';
 import { setSplitFlapText } from './splitFlap.js';
+
+// PHOTON_URL: undefined when unset (public default), empty disables, else a URL.
+const photonSetting = import.meta.env.PHOTON_URL;
 
 // The module graph is alive: the classic watchdog in index.html stands down.
 // A second mark, `ready`, says every phase settled; the watchdog treats a boot
@@ -21,6 +25,10 @@ const qaMode = pageParams.get('qa') === '1';
 const application = createStandaloneApplication({
   googleApiKey: import.meta.env.GOOGLE_MAPS_API_KEY,
   cesiumToken: import.meta.env.CESIUM_ION_TOKEN,
+  geospatial:
+    photonSetting == null
+      ? {}
+      : { endpoints: { photon: photonEndpointSetting(photonSetting) } },
   // `?qa=1` also enables the QA layer-registration hooks in a production
   // preview; the module bridge itself is installed by app/tools.js.
   allowQaRegistration: import.meta.env.DEV || qaMode,
