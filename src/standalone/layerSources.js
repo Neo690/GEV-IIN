@@ -112,11 +112,12 @@ export function relayedTileFetch({
 export function createStandaloneLayerSources(overrides = {}) {
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))
     throw new TypeError('Source overrides must be an object');
+  const { createMapTiles = createOpenFreeMapSource, ...sourceOverrides } =
+    overrides;
   // Street geometry is the one cross-origin read the APK cannot make for
   // itself; outside the shell the wrapper is the identity.
-  const mapTiles = createOpenFreeMapSource({
-    fetchImpl: relayedTileFetch(),
-  });
+  const trafficTiles = createMapTiles({ fetchImpl: relayedTileFetch() });
+  const installationTiles = createMapTiles({ fetchImpl: relayedTileFetch() });
   const defaults = {
     ...createReferenceSources(),
     directions: createDirectionsSource(),
@@ -131,10 +132,10 @@ export function createStandaloneLayerSources(overrides = {}) {
     }),
     cctv: createCctvSource(),
     radio: createRadioSource(),
-    traffic: createTrafficSource({ mapTiles }),
+    traffic: createTrafficSource({ mapTiles: trafficTiles }),
     transit: createTransitSource(),
     bikeshare: createBikeshareSource(),
-    installations: createInstallationSource({ mapTiles }),
+    installations: createInstallationSource({ mapTiles: installationTiles }),
     satellites: createSatelliteSource(),
     launches: createLaunchSource(),
     alpr: createAlprTileSource(),
@@ -151,9 +152,9 @@ export function createStandaloneLayerSources(overrides = {}) {
       token: import.meta.env?.MAPILLARY_CLIENT_TOKEN || '',
     }),
   };
-  for (const name of Object.keys(overrides)) {
+  for (const name of Object.keys(sourceOverrides)) {
     if (!Object.hasOwn(defaults, name))
       throw new TypeError(`Unknown source: ${name}`);
   }
-  return { ...defaults, ...overrides };
+  return { ...defaults, ...sourceOverrides };
 }

@@ -109,6 +109,19 @@ test('explicit build inputs preserve browser-only defines, plugin order and loop
     mapillaryConfig.define['import.meta.env.GEV_BUILD_SHA'],
     /^"[0-9a-f]{0,12}"$/,
   );
+  // PHOTON_URL is only embedded when the operator sets it; an empty value is
+  // the explicit "disabled" switch, and unset leaves the public default.
+  assert.equal(
+    createBrowserViteConfig({ photonUrl: '' }).define[
+      'import.meta.env.PHOTON_URL'
+    ],
+    '""',
+    'an empty PHOTON_URL reaches the browser as disabled',
+  );
+  assert.equal(
+    createBrowserViteConfig().define['import.meta.env.PHOTON_URL'],
+    undefined,
+  );
   // A wildcard bind keeps the Host-header check; LAN names are explicit.
   for (const host of ['0.0.0.0', '::'])
     assert.deepEqual(

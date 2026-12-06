@@ -3009,3 +3009,32 @@ test('Clear All cancels a saved restore still waiting to start', async () => {
   assert.equal(enabledLayerParam(sink), '');
   coordinator.destroy();
 });
+
+test('RainViewer radar choice round trips on the existing v token and old links default to NOAA', () => {
+  const entry = LAYER_STATE_REGISTRY.find(({ id }) => id === 'weather-radar');
+  assert.equal(entry.token, 'v');
+  assert.equal(entry.optionOwner, 'weather-radar');
+  for (const product of ['radar', 'radar-global']) {
+    const state = normalizeLayerState({
+      enabledLayerIds: ['weather-radar'],
+      options: { 'weather-radar': { product, opacity: 'light', play: true } },
+    });
+    const decoded = decodeLayerStateParams(new URLSearchParams(encode(state)));
+    assert.deepEqual(decoded, state);
+    assert.equal(decoded.options['weather-radar'].product, product);
+    assert.equal(
+      Object.hasOwn(decoded.options['weather-radar'], 'play'),
+      false,
+    );
+  }
+  const old = normalizeLayerState({
+    enabledLayerIds: ['weather-radar'],
+    options: { 'weather-radar': { opacity: 'light' } },
+  });
+  assert.equal(old.options['weather-radar'].product, 'radar');
+  assert.equal(
+    normalizeLayerState({ options: { 'weather-radar': { product: 'clouds' } } })
+      .options['weather-radar'].product,
+    'radar',
+  );
+});

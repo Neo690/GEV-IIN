@@ -26,6 +26,9 @@
  *   node scripts/qa-voice-routing.mjs --layer behavior --deixis-only --headful --shots qa-shots/point-and-ask
  *   node scripts/qa-voice-routing.mjs --layer deixis --budget 12      # pointer_context routing (model turns)
  *   node scripts/qa-voice-routing.mjs --layer deixis-live --url ...   # in-app text turns (model turns)
+ *   node scripts/qa-voice-routing.mjs --layer behavior --behavior outlines   # bundled outlines only
+ *   node scripts/qa-voice-routing.mjs --layer behavior --outlines [--headful] [--shots qa-shots/pr2] [--only "Paris|Stanford"]
+ *     # six-country outline table: rung, parts, cold/warm latency, Nominatim use
  *
  * House gotchas honored: camera.cancelFlight() before every teleport; puppeteer
  * suites must run sequentially with other harnesses (SwiftShader saturation);
@@ -73,8 +76,12 @@ const TURN_BUDGET = Number(getOpt('--budget', '120'));
 const PHRASES_PER_SESSION = Number(getOpt('--batch', '6'));
 const ONLY = getOpt('--only', null); // substring filter on phrase text
 const DEIXIS_ONLY = process.argv.includes('--deixis-only'); // behavior: point-and-ask block only
+const BEHAVIOR = process.argv.includes('--outlines')
+  ? 'acceptance'
+  : getOpt('--behavior', 'all'); // all | outlines | acceptance
 const HEADFUL = process.argv.includes('--headful'); // real GPU, visible window
-const SHOT_DIR = getOpt('--shots', null); // point-and-ask evidence screenshots
+const SHOTS_DIR = getOpt('--shots', null); // outline / point-and-ask evidence screenshots
+const SHOT_DIR = SHOTS_DIR; // point-and-ask spelling used by the older block
 
 // ── Reporting ───────────────────────────────────────────────
 let pass = 0,
@@ -1335,11 +1342,34 @@ async function runBehaviorLayer() {
       );
   });
 
+  // Network and resolver logs for the bundled-outline scenarios.
+  const requests = [];
+  const packTimes = [];
+  const started = new Map();
+  page.on('request', (req) => {
+    requests.push(req.url());
+    started.set(req, Date.now());
+  });
+  page.on('requestfinished', (req) => {
+    if (/us_census_places|wof_neighborhoods/.test(req.url()))
+      packTimes.push({
+        file: req.url().split('/').pop().split('?')[0],
+        ms: Date.now() - (started.get(req) ?? Date.now()),
+      });
+  });
+  const resolverLog = [];
+  page.on('console', (msg) => {
+    const text = msg.text();
+    if (text.startsWith('[Resolver]')) resolverLog.push(text);
+  });
+
   try {
-    // The point-and-ask block skips the first-run launcher so its evidence
-    // screenshots show the map; the full run keeps the historical URL.
+    // Both the point-and-ask block and the outline table skip the first-run
+    // launcher so their evidence screenshots show the map; the full run keeps
+    // the historical URL.
     const behaviorUrl = new URL(APP_URL);
-    if (DEIXIS_ONLY) behaviorUrl.searchParams.set('welcome', '0');
+    if (DEIXIS_ONLY || BEHAVIOR === 'acceptance')
+      behaviorUrl.searchParams.set('welcome', '0');
     await page.goto(behaviorUrl.href, {
       waitUntil: 'domcontentloaded',
       timeout: 60000,
