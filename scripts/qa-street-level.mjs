@@ -253,26 +253,11 @@ const getUI = (page) =>
       .module.getUIState(),
   );
 
-// The button label is translated, so assert the state it represents rather
-// than its English text. This keeps the gate runnable outside an en-US browser.
-const statusIs = (page, state) =>
+const statusIs = (page, text) =>
   page.waitForFunction(
-    (want) => {
-      const status = document.getElementById('sl-status');
-      const ui = window.__godsEyeView.dataManager.layers
-        .get('street-level')
-        .module.getUIState();
-      if (!status || !status.textContent.trim()) return false;
-      if (want === 'ON')
-        return status.getAttribute('aria-pressed') === 'true' && ui.enabled;
-      if (want === 'OFF')
-        return status.getAttribute('aria-pressed') === 'false' && !ui.enabled;
-      if (want === 'KEY REQUIRED') return ui.keyRequired === true;
-      if (want === 'KEY REJECTED') return ui.keyRejected === true;
-      return false;
-    },
+    (want) => document.getElementById('sl-status').textContent === want,
     { timeout: 30_000 },
-    state,
+    text,
   );
 
 const waitForCoverage = (page) =>
