@@ -30,6 +30,7 @@ const INSTALLER = Buffer.from('a windows installer, in miniature');
 const INSTALLER_SHA = sha512Base64(INSTALLER);
 const INSTALLER_NAME = 'gev-iin-windows-setup.exe';
 const COMMIT = `${'92d8f27'}${'0'.repeat(33)}`;
+const IOS_IPA = Buffer.from('a signed iOS app, in miniature');
 
 /** A manifest and its SBOM, both matching the bytes they describe. */
 function provenanceFor({
@@ -187,6 +188,70 @@ function apkRelease({
         updatedAt: '2026-11-23T12:00:00Z',
       },
     ],
+  };
+}
+
+function iosRelease({ ipa = IOS_IPA, staleIpa = null } = {}) {
+  const tag = 'ios-latest';
+  const updatedAt = '2026-11-23T00:34:33Z';
+  const urlFor = (name) =>
+    'https://github.com/o/r/releases/download/' + tag + '/' + name;
+  const provenance = provenanceFor({
+    tag,
+    platform: 'ios',
+    assetName: 'gev-iin.ipa',
+    bytes: ipa ?? IOS_IPA,
+  });
+  const asset = (name, bytes) => ({
+    name,
+    size: bytes.length,
+    updated_at: updatedAt,
+    browser_download_url: urlFor(name),
+    url: 'unused',
+  });
+  const contents = new Map([
+    [urlFor('provenance.json'), provenance.manifestText],
+    [urlFor('sbom.cdx.json'), provenance.sbomText],
+  ]);
+  const assets = [];
+  if (ipa) {
+    assets.push(asset('gev-iin.ipa', ipa));
+    contents.set(urlFor('gev-iin.ipa'), ipa);
+  }
+  if (staleIpa) {
+    assets.push(asset('gods-eye-view.ipa', staleIpa));
+    contents.set(urlFor('gods-eye-view.ipa'), staleIpa);
+  }
+  assets.push(
+    asset('provenance.json', Buffer.from(provenance.manifestText)),
+    asset('sbom.cdx.json', Buffer.from(provenance.sbomText)),
+  );
+  return {
+    urls: {
+      api: 'https://api.github.com/repos/o/r/releases/tags/' + tag,
+      ipa: urlFor('gev-iin.ipa'),
+      staleIpa: urlFor('gods-eye-view.ipa'),
+      provenance: urlFor('provenance.json'),
+      sbom: urlFor('sbom.cdx.json'),
+    },
+    payload: {
+      tag_name: tag,
+      body: 'Built from 92d8f27 (1.0.120) on main.',
+      updated_at: updatedAt,
+      assets,
+    },
+    contents,
+  };
+}
+
+function iosFetcher(release, fetched) {
+  return async (url) => {
+    fetched.push(url);
+    if (url === release.urls.api)
+      return new Response(JSON.stringify(release.payload), { status: 200 });
+    if (release.contents.has(url))
+      return new Response(release.contents.get(url), { status: 200 });
+    return new Response('not found', { status: 404 });
   };
 }
 
@@ -1106,71 +1171,12 @@ test('the iOS release runner checks the current IPA and refuses an older one bes
   const directory = mkdtempSync(
     path.join(tmpdir(), 'gev-published-assets-ios-'),
   );
-  const ipa = Buffer.from('a signed iOS app, in miniature');
-  const staleIpa = Buffer.from('an older iOS app');
-  const provenance = provenanceFor({
-    tag: 'ios-latest',
-    platform: 'ios',
-    assetName: 'gev-iin.ipa',
-    bytes: ipa,
+  const release = iosRelease({
+    ipa: IOS_IPA,
+    staleIpa: Buffer.from('an older iOS app'),
   });
-  const apiUrl = 'https://api.github.com/repos/o/r/releases/tags/ios-latest';
-  const ipaUrl =
-    'https://github.com/o/r/releases/download/ios-latest/gev-iin.ipa';
-  const staleIpaUrl =
-    'https://github.com/o/r/releases/download/ios-latest/gods-eye-view.ipa';
-  const provenanceUrl =
-    'https://github.com/o/r/releases/download/ios-latest/provenance.json';
-  const sbomUrl =
-    'https://github.com/o/r/releases/download/ios-latest/sbom.cdx.json';
-  const updatedAt = '2026-11-23T00:34:33Z';
-  const payload = {
-    tag_name: 'ios-latest',
-    body: 'Built from 92d8f27 (1.0.120) on main.',
-    updated_at: updatedAt,
-    assets: [
-      {
-        name: 'gev-iin.ipa',
-        size: ipa.length,
-        updated_at: updatedAt,
-        browser_download_url: ipaUrl,
-        url: 'unused',
-      },
-      {
-        name: 'gods-eye-view.ipa',
-        size: staleIpa.length,
-        updated_at: updatedAt,
-        browser_download_url: staleIpaUrl,
-        url: 'unused',
-      },
-      {
-        name: 'provenance.json',
-        size: Buffer.byteLength(provenance.manifestText),
-        updated_at: updatedAt,
-        browser_download_url: provenanceUrl,
-        url: 'unused',
-      },
-      {
-        name: 'sbom.cdx.json',
-        size: Buffer.byteLength(provenance.sbomText),
-        updated_at: updatedAt,
-        browser_download_url: sbomUrl,
-        url: 'unused',
-      },
-    ],
-  };
   const fetched = [];
-  const fetchImpl = async (url) => {
-    fetched.push(url);
-    if (url === apiUrl)
-      return new Response(JSON.stringify(payload), { status: 200 });
-    if (url === ipaUrl) return new Response(ipa, { status: 200 });
-    if (url === provenanceUrl)
-      return new Response(provenance.manifestText, { status: 200 });
-    if (url === sbomUrl)
-      return new Response(provenance.sbomText, { status: 200 });
-    return new Response('not found', { status: 404 });
-  };
+  const fetchImpl = iosFetcher(release, fetched);
 
   try {
     // runIos is private; verifyPublishedAssets is the production entry point
@@ -1194,24 +1200,100 @@ test('the iOS release runner checks the current IPA and refuses an older one bes
     );
     assert.equal(stale.status, 'fail');
     assert.match(stale.detail, /gods-eye-view\.ipa/);
-    const provenanceChecks = report.channels[0].checks.filter((entry) =>
-      entry.name.startsWith('provenance.'),
-    );
-    assert.ok(provenanceChecks.length > 0);
-    assert.deepEqual(
-      provenanceChecks.filter((entry) => entry.status !== 'pass'),
-      [],
-    );
+    for (const name of [
+      'provenance.asset',
+      'provenance.sbom-asset',
+      'provenance.read',
+      'provenance.shape',
+      'provenance.commit',
+      'provenance.version',
+      'provenance.bundle',
+      'provenance.sbom',
+      'provenance.sbom-format',
+      'provenance.sbom-bundle',
+    ]) {
+      assert.equal(
+        report.channels[0].checks.find((entry) => entry.name === name)?.status,
+        'pass',
+        name,
+      );
+    }
     assert.equal(
-      fetched.filter((url) => url === apiUrl).length,
+      fetched.filter((url) => url === release.urls.api).length,
       2,
       'the release metadata is read before and after the download',
     );
     assert.equal(
-      fetched.includes(staleIpaUrl),
+      fetched.includes(release.urls.staleIpa),
       false,
       'the stale IPA is refused from metadata, not downloaded',
     );
+    assert.equal(
+      fetched.includes(release.urls.ipa),
+      true,
+      'the current IPA is downloaded',
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the iOS release runner fails when gev-iin.ipa is missing', async () => {
+  const directory = mkdtempSync(
+    path.join(tmpdir(), 'gev-published-assets-ios-missing-'),
+  );
+  const release = iosRelease({ ipa: null });
+  const fetched = [];
+  const fetchImpl = iosFetcher(release, fetched);
+
+  try {
+    const report = await verifyPublishedAssets({
+      repo: 'o/r',
+      channels: ['ios'],
+      appleSigning: 'true',
+      directory,
+      fetchImpl,
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.channels[0].status, 'fail');
+    const present = report.channels[0].checks.find(
+      (entry) => entry.name === 'ipa.present',
+    );
+    assert.equal(present.status, 'fail');
+    assert.match(present.detail, /carries no gev-iin\.ipa/);
+    assert.equal(
+      report.channels[0].checks.find((entry) => entry.name === 'ipa.stale')
+        .status,
+      'pass',
+    );
+    for (const name of [
+      'provenance.asset',
+      'provenance.sbom-asset',
+      'provenance.read',
+      'provenance.shape',
+      'provenance.commit',
+      'provenance.version',
+      'provenance.sbom',
+      'provenance.sbom-format',
+    ]) {
+      assert.equal(
+        report.channels[0].checks.find((entry) => entry.name === name)?.status,
+        'pass',
+        name,
+      );
+    }
+    assert.equal(
+      fetched.filter((url) => url === release.urls.api).length,
+      2,
+      'the release metadata is read before and after the downloads',
+    );
+    assert.equal(
+      fetched.includes(release.urls.ipa),
+      false,
+      'the missing IPA is never requested',
+    );
+    assert.equal(fetched.includes(release.urls.provenance), true);
+    assert.equal(fetched.includes(release.urls.sbom), true);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
