@@ -259,7 +259,7 @@ test('the floor lookup is pinned by origin and path, not by its points query', (
   );
   assert.equal(
     UPSTREAM_EXTRA_ROUTES.length,
-    4,
+    5,
     'the pinned routes, deliberately — never a wildcard',
   );
 });
@@ -280,6 +280,43 @@ test('the GDACS route is the SEARCH path on its host, and nothing else there', (
     'http://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH',
   ])
     assert.equal(relayTarget(raw, allowed), null, raw);
+});
+
+test('the EMSC route is the FDSN query path on its host, and nothing else there', () => {
+  const allowed = allowedUpstreamUrls();
+  assert.ok(
+    relayTarget(
+      'https://www.seismicportal.eu/fdsnws/event/1/query?format=json&minmagnitude=2.5',
+      allowed,
+    ),
+    'the query window moves freely, the path does not',
+  );
+  for (const raw of [
+    'https://www.seismicportal.eu/fdsnws/event/1/query/extra',
+    'https://www.seismicportal.eu/fdsnws/event/1/other',
+    'https://seismicportal.eu/fdsnws/event/1/query',
+    'http://www.seismicportal.eu/fdsnws/event/1/query',
+  ])
+    assert.equal(relayTarget(raw, allowed), null, raw);
+});
+
+test('an upstream 204 stays a 204 instead of becoming an empty JSON body', async () => {
+  const target =
+    'https://www.seismicportal.eu/fdsnws/event/1/query?format=json';
+  let called = 0;
+  const p = plugin({
+    fetchImpl: async () => {
+      called += 1;
+      return new Response(null, { status: 204 });
+    },
+  });
+  const answer = await call(p, {
+    url: `/?url=${encodeURIComponent(target)}`,
+  });
+  assert.equal(answer.status, 204);
+  assert.equal(answer.text, '');
+  assert.equal(answer.headers['Cache-Control'], 'no-store');
+  assert.equal(called, 1);
 });
 
 test('the OpenFreeMap routes are the versioned tile path, and nothing else there', () => {

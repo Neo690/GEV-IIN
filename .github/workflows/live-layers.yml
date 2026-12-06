@@ -96,9 +96,15 @@ jobs:
           exit 1
 
       # Catch a stale canary contract before spending time on a browser or a
-      # build. These are the same static tests CI runs.
+      # build. The relay and EMSC source tests cover the fallback the keyless
+      # gate depends on; all of these are also part of the full CI suite.
       - name: Static canary contracts
-        run: node --test scripts/qa-keyless-live-layers.test.mjs scripts/qa-layer-activation-matrix.test.mjs
+        run: |
+          node --test \
+            scripts/qa-keyless-live-layers.test.mjs \
+            scripts/qa-layer-activation-matrix.test.mjs \
+            src/layers/emscSeismic/source.test.mjs \
+            server/providers/upstream.test.mjs
 
       # npm does not run dependency install scripts, so the Puppeteer
       # postinstall is skipped. Install the browser at the pinned version.

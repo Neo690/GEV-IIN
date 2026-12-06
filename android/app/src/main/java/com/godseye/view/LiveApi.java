@@ -79,6 +79,9 @@ final class LiveApi {
     // GDACS current events (no CORS header any more; the disasters layer
     // fetches its pages through /api/upstream).
     "www.gdacs.org",
+    // EMSC's FDSN query (it intermittently omits CORS headers; the earthquakes
+    // layer retries the read through /api/upstream).
+    "www.seismicportal.eu",
     // NHC cyclone status and its published forecast GIS layers.
     "www.nhc.noaa.gov",
     "mapservices.weather.noaa.gov",
@@ -979,12 +982,18 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
     if (entry != null && entry.ageMs() < UPSTREAM_TTL_MS) {
       return upstreamBody(entry.body, binary, "HIT");
     }
-    byte[] body = null;
+    UpstreamRead read = null;
     try {
-      body = getUpstream(raw);
+      read = getUpstream(raw);
     } catch (IOException failure) {
       if (entry == null) throw failure;
     }
+    if (read != null && read.status == 204) {
+      // No rows now: do not serve the previous window from the 60 s cache.
+      cache.remove("upstream:" + raw);
+      return bytes(204, "No Content", "application/json", "utf-8", new byte[0], headers());
+    }
+    byte[] body = read == null ? null : read.body;
     if (body == null || body.length == 0 || body.length > UPSTREAM_MAX_BYTES) {
       if (entry == null) {
         return json(
@@ -1040,7 +1049,7 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
    * Texas Socrata endpoint answers 302 to its own /api/views path for the
    * CapMetro feed — so a same-host hop is followed and anything else refused.
    */
-  private static byte[] getUpstream(String target) throws IOException {
+  private static UpstreamRead getUpstream(String target) throws IOException {
     String host = new URL(target).getHost();
     String current = target;
     for (int hop = 0; hop <= UPSTREAM_MAX_REDIRECTS; hop += 1) {
@@ -1071,6 +1080,7 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
           current = next.toString();
           continue;
         }
+        if (status == 204) return new UpstreamRead(204, new byte[0]);
         if (status != 200) throw new IOException("HTTP " + status);
         InputStream stream = connection.getInputStream();
         if (stream == null) throw new IOException("HTTP " + status);
@@ -1083,7 +1093,7 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
             if (out.size() > UPSTREAM_MAX_BYTES)
               throw new IOException("body too large");
           }
-          return out.toByteArray();
+          return new UpstreamRead(200, out.toByteArray());
         } finally {
           stream.close();
         }
@@ -1244,6 +1254,18 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
       out.append(c);
     }
     return out.append('"').toString();
+  }
+
+  /** One read-through answer: FDSN uses 204 to mean no rows. */
+  private static final class UpstreamRead {
+
+    final int status;
+    final byte[] body;
+
+    UpstreamRead(int status, byte[] body) {
+      this.status = status;
+      this.body = body;
+    }
   }
 
   /** One cached upstream body with the moment it arrived. */
