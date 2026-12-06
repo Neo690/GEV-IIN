@@ -28,6 +28,7 @@
 @import './src/ui/styles/voice-card.css';
 @import './src/ui/styles/first-run.css';
 @import './src/ui/styles/provider-settings.css';
+@import './src/ui/styles/spatial.css';
 @import './src/ui/styles/locale-picker.css';
 @import './src/ui/styles/alerts.css';
 @import './src/ui/styles/map-tools.css';

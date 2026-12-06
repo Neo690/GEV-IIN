@@ -1145,5 +1145,13 @@
   "scripts/build-anfr-towers.mjs",
   "scripts/check-platform-contracts.mjs",
   "scripts/check-platform-contracts.test.mjs",
-  "src/tooling/cellTowersIot.test.mjs"
+  "src/tooling/cellTowersIot.test.mjs",
+  "scripts/qa-spatial-workspace.mjs",
+  "scripts/review-spatial-gemini.mjs",
+  "server/providers/openai/spatial-answer.js",
+  "src/sources/spatialBuildings.js",
+  "src/spatial/buildings.js",
+  "src/spatial/renderer.js",
+  "src/spatial/workspace.js",
+  "src/ui/styles/spatial.css"
 ]

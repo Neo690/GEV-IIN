@@ -868,6 +868,7 @@ const STEP_TITLES = Object.freeze({
   analyst_query: msg('Analyst query'),
   next_iss_pass: msg('Next ISS pass'),
   next_satellite_pass: msg('Next satellite pass'),
+  spatial_selection: msg('Spatial selection'),
 });
 
 /** A short on-screen label for one tool call in the voice card's plan. */

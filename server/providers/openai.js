@@ -7,6 +7,7 @@ import {
   createRealtimeOAuthStatusHandler,
   createRealtimeTokenHandler,
 } from './openai/realtime.js';
+import { createSpatialAnswerHandler } from './openai/spatial-answer.js';
 import { sameSiteGated } from './common/same-site.js';
 import { createCodexOAuthLogin } from './openai/codex-auth.js';
 
@@ -30,6 +31,10 @@ function openAiRealtimeProxy({
     // Sentinel planning relay: keeps the OpenAI credential server-side, same
     // per-IP budget as the HUD summary, same keyless 503 degradation.
     middlewares.use('/api/openai/agent-plan', sameSiteGated(handleAgentPlan));
+    middlewares.use(
+      '/api/openai/spatial-answer',
+      sameSiteGated(createSpatialAnswerHandler()),
+    );
 
     middlewares.use(
       '/api/realtime/debug-log',
