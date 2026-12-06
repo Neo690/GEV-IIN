@@ -433,6 +433,14 @@ test('the workflow can run one layer on dispatch without the other gate', () => 
     /group: live-layer-canary-\$\{\{ needs\.select\.outputs\.group \}\}/,
   );
   assert.match(live, /cancel-in-progress: true/);
+  // A full run prints an empty keyless list ("no --only") but still has all
+  // keyless layers to exercise, so the job must not treat that empty list as
+  // "nothing to do". Only a filtered run with no selected gate may skip it.
+  assert.match(
+    live,
+    /needs\.select\.outputs\.filtered != 'true' \|\| needs\.select\.outputs\.keyless != '' \|\| needs\.select\.outputs\.only != ''/,
+    'a full run with no keyed credentials must still start the keyless path',
+  );
   assert.doesNotMatch(
     live,
     /steps\.(selection|keys)/,
@@ -451,6 +459,11 @@ test('the workflow can run one layer on dispatch without the other gate', () => 
     'Keyless live layer gate',
   );
   assert.match(keylessPreview, /needs\.select\.outputs\.keyless/);
+  assert.match(
+    keylessPreview,
+    /needs\.select\.outputs\.filtered != 'true' \|\| needs\.select\.outputs\.keyless != ''/,
+    'an unfiltered run must start the keyless preview for its implicit full list',
+  );
   assert.doesNotMatch(keylessPreview, /\$\{\{\s*secrets\./);
 
   const keylessGate = between('Keyless live layer gate', 'Start keyed preview');

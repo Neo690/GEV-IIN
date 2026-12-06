@@ -136,12 +136,12 @@ jobs:
     needs: select
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # The two layer lists are the whole condition. An unfiltered run always
-    # lists keyless layers and a dispatch always lists at least one gate's, so
-    # both lists empty is exactly the scheduled run whose only layer has no
-    # credential — and installing, building and launching Chrome to exercise no
-    # layer costs more than it proves.
-    if: ${{ needs.select.outputs.keyless != '' || needs.select.outputs.only != '' }}
+    # An unfiltered run always exercises the keyless gate even though its
+    # selection prints an empty keyless list (empty means "all keyless"); a
+    # filtered run exercises only the gates its list names. The one run that
+    # has nothing to do is the scheduled single layer whose credential is
+    # absent, where both lists are empty, so skip the install and browser.
+    if: ${{ needs.select.outputs.filtered != 'true' || needs.select.outputs.keyless != '' || needs.select.outputs.only != '' }}
     permissions:
       contents: read
       # The last step records the run in the canary's tracking issue and labels
@@ -198,9 +198,14 @@ jobs:
       # without a bundle only tests that vite can serve a 404. `!cancelled()`
       # keeps the keyed path running after a keyless failure; a failed build
       # skips both gates, and the step summary reports what did not run.
+      #
+      # An unfiltered run selects all keyless layers, but the selection prints
+      # that as an empty list ("no --only") so the gate does not repeat 15 ids.
+      # The preview must start for that empty list too, or a full dispatch runs
+      # only the keyed gate.
       - name: Start keyless preview
         id: keyless-preview
-        if: ${{ !cancelled() && needs.select.outputs.keyless != '' && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && (needs.select.outputs.filtered != 'true' || needs.select.outputs.keyless != '') && steps.build.outcome == 'success' }}
         run: |
           npx vite preview --host 127.0.0.1 --port "$PREVIEW_PORT" --strictPort > preview-keyless.log 2>&1 &
           for _ in $(seq 1 90); do
