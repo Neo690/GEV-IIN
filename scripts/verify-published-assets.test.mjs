@@ -1102,6 +1102,121 @@ test('the gate reads the release and its bytes as one snapshot', async () => {
   }
 });
 
+test('the iOS release runner checks the current IPA and refuses an older one beside it', async () => {
+  const directory = mkdtempSync(
+    path.join(tmpdir(), 'gev-published-assets-ios-'),
+  );
+  const ipa = Buffer.from('a signed iOS app, in miniature');
+  const staleIpa = Buffer.from('an older iOS app');
+  const provenance = provenanceFor({
+    tag: 'ios-latest',
+    platform: 'ios',
+    assetName: 'gev-iin.ipa',
+    bytes: ipa,
+  });
+  const apiUrl = 'https://api.github.com/repos/o/r/releases/tags/ios-latest';
+  const ipaUrl =
+    'https://github.com/o/r/releases/download/ios-latest/gev-iin.ipa';
+  const staleIpaUrl =
+    'https://github.com/o/r/releases/download/ios-latest/gods-eye-view.ipa';
+  const provenanceUrl =
+    'https://github.com/o/r/releases/download/ios-latest/provenance.json';
+  const sbomUrl =
+    'https://github.com/o/r/releases/download/ios-latest/sbom.cdx.json';
+  const updatedAt = '2026-11-23T00:34:33Z';
+  const payload = {
+    tag_name: 'ios-latest',
+    body: 'Built from 92d8f27 (1.0.120) on main.',
+    updated_at: updatedAt,
+    assets: [
+      {
+        name: 'gev-iin.ipa',
+        size: ipa.length,
+        updated_at: updatedAt,
+        browser_download_url: ipaUrl,
+        url: 'unused',
+      },
+      {
+        name: 'gods-eye-view.ipa',
+        size: staleIpa.length,
+        updated_at: updatedAt,
+        browser_download_url: staleIpaUrl,
+        url: 'unused',
+      },
+      {
+        name: 'provenance.json',
+        size: Buffer.byteLength(provenance.manifestText),
+        updated_at: updatedAt,
+        browser_download_url: provenanceUrl,
+        url: 'unused',
+      },
+      {
+        name: 'sbom.cdx.json',
+        size: Buffer.byteLength(provenance.sbomText),
+        updated_at: updatedAt,
+        browser_download_url: sbomUrl,
+        url: 'unused',
+      },
+    ],
+  };
+  const fetched = [];
+  const fetchImpl = async (url) => {
+    fetched.push(url);
+    if (url === apiUrl)
+      return new Response(JSON.stringify(payload), { status: 200 });
+    if (url === ipaUrl) return new Response(ipa, { status: 200 });
+    if (url === provenanceUrl)
+      return new Response(provenance.manifestText, { status: 200 });
+    if (url === sbomUrl)
+      return new Response(provenance.sbomText, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+
+  try {
+    // runIos is private; verifyPublishedAssets is the production entry point
+    // that reaches its appleSigning=true branch.
+    const report = await verifyPublishedAssets({
+      repo: 'o/r',
+      channels: ['ios'],
+      appleSigning: 'true',
+      directory,
+      fetchImpl,
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.channels[0].status, 'fail');
+    assert.equal(
+      report.channels[0].checks.find((entry) => entry.name === 'ipa.present')
+        .status,
+      'pass',
+    );
+    const stale = report.channels[0].checks.find(
+      (entry) => entry.name === 'ipa.stale',
+    );
+    assert.equal(stale.status, 'fail');
+    assert.match(stale.detail, /gods-eye-view\.ipa/);
+    const provenanceChecks = report.channels[0].checks.filter((entry) =>
+      entry.name.startsWith('provenance.'),
+    );
+    assert.ok(provenanceChecks.length > 0);
+    assert.deepEqual(
+      provenanceChecks.filter((entry) => entry.status !== 'pass'),
+      [],
+    );
+    assert.equal(
+      fetched.filter((url) => url === apiUrl).length,
+      2,
+      'the release metadata is read before and after the download',
+    );
+    assert.equal(
+      fetched.includes(staleIpaUrl),
+      false,
+      'the stale IPA is refused from metadata, not downloaded',
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('a channel that cannot read its release is a failure, not a skip', async () => {
   const directory = mkdtempSync(
     path.join(tmpdir(), 'gev-published-assets-test-'),
