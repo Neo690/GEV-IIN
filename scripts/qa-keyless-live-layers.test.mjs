@@ -21,6 +21,8 @@ import {
   confirmDirectProviderOutage,
   directProviderProbeVerdict,
   isCredentialFailure,
+  runLayerWithRetry,
+  shouldRetryTimedOutVerdict,
   validateKeyedCoverage,
   validateKeylessInventory,
   validateKeylessManifest,
@@ -48,6 +50,22 @@ const snapshot = (overrides = {}) => ({
 });
 const classify = (id, state, options = {}) =>
   classifyLayerOutcome({ layer: layer(id), snapshot: state, ...options });
+const timedOutAttempt = (overrides = {}) => ({
+  snapshot: { stats: { count: 0 } },
+  verdict: {
+    status: 'FAIL',
+    reason: 'timed out after 45164ms with count=0',
+    count: 0,
+    timedOut: true,
+  },
+  teardown: { ok: true },
+  ...overrides,
+});
+const passedAttempt = (count = 22) => ({
+  snapshot: { stats: { count } },
+  verdict: { status: 'PASS', reason: `count ${count} >= 1`, count },
+  teardown: { ok: true },
+});
 
 test('the keyless manifest is valid and covers the temporary live set', () => {
   const validation = validateKeylessManifest();
@@ -675,6 +693,21 @@ test('the manifest rejects a layer without an expectation or provider', () => {
   assert.ok(validation.errors.some((error) => error.includes('expect.min')));
 });
 
+test('the manifest rejects retry budgets outside the supported bounds', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  const target = broken.find((entry) => entry.id === 'global-disasters');
+  target.retry = { attempts: 4, delayMs: 10_001 };
+  const validation = validateKeylessManifest(broken);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) => error.includes('retry.attempts')),
+  );
+  assert.ok(validation.errors.some((error) => error.includes('retry.delayMs')));
+
+  target.retry = 'twice';
+  assert.equal(validateKeylessManifest(broken).ok, false);
+});
+
 test('a live source with rows is a PASS', () => {
   const result = classify('earthquakes', snapshot({ stats: { count: 53 } }));
   assert.equal(result.status, 'PASS');
@@ -707,7 +740,121 @@ test('an undeclared empty feed stays a FAIL', () => {
     timeoutMs: 45_000,
   });
   assert.equal(timedOut.status, 'FAIL');
+  assert.equal(timedOut.timedOut, true);
   assert.match(timedOut.reason, /timed out/);
+});
+
+test('a zero-row timeout retries once and accepts a recovered layer', async () => {
+  const target = layer('global-disasters');
+  assert.deepEqual(target.retry, { attempts: 2, delayMs: 1_500 });
+
+  const calls = [];
+  const delays = [];
+  const run = await runLayerWithRetry({
+    layer: target,
+    sleepImpl: async (ms) => delays.push(ms),
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return attempt === 1 ? timedOutAttempt() : passedAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1, 2]);
+  assert.deepEqual(delays, [1_500]);
+  assert.equal(run.verdict.status, 'PASS');
+  assert.equal(run.verdict.count, 22);
+  assert.equal(run.attempts, 2);
+  assert.equal(run.maxAttempts, 2);
+  assert.match(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('a first-pass layer reports one attempt, not its retry budget', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return passedAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1]);
+  assert.equal(run.attempts, 1);
+  assert.equal(run.maxAttempts, 2);
+  assert.equal(run.verdict.reason, 'count 22 >= 1');
+});
+
+test('a persistent zero-row timeout still fails after the retry budget', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return timedOutAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1, 2]);
+  assert.equal(run.verdict.status, 'FAIL');
+  assert.equal(run.attempts, 2);
+  assert.equal(run.maxAttempts, 2);
+  assert.match(run.verdict.reason, /timed out/);
+  assert.match(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('a failed teardown is reported instead of being retried away', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return timedOutAttempt({
+        teardown: { ok: false, reason: 'layer did not settle disabled' },
+      });
+    },
+  });
+
+  assert.deepEqual(calls, [1]);
+  assert.equal(run.attempts, 1);
+  assert.equal(run.teardown.ok, false);
+  assert.doesNotMatch(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('only a zero-row timeout is retryable', () => {
+  const retry = { attempt: 1, attempts: 2 };
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: true },
+      retry,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 12, timedOut: true },
+      retry,
+    ),
+    false,
+    'a partial timeout must not be retried',
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: false, error: 'boom' },
+      retry,
+    ),
+    false,
+    'an application error must not be retried',
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: true },
+      { attempt: 2, attempts: 2 },
+    ),
+    false,
+    'the last attempt must remain a failure',
+  );
 });
 
 test('a CelesTrak 502 is an EXTERNAL failure, not an app failure', () => {

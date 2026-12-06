@@ -111,6 +111,8 @@ const REPORT_PATH = JSON_OUT
 const POST_ENABLE_GRACE_MS = 20_000;
 const LAYER_SETTLE_MS = 1_000;
 const TEARDOWN_TIMEOUT_MS = 10_000;
+const MAX_RETRY_ATTEMPTS = 3;
+const MAX_RETRY_DELAY_MS = 10_000;
 
 const C = {
   green: (s) => `\x1b[32m${s}\x1b[0m`,
@@ -410,6 +412,33 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
         Number(entry.timeoutMs) <= 0)
     ) {
       errors.push(`${label}: timeoutMs must be a positive finite number`);
+    }
+    if (entry.retry !== undefined) {
+      const retry = entry.retry;
+      if (!retry || typeof retry !== 'object' || Array.isArray(retry)) {
+        errors.push(`${label}: retry must be an object`);
+      } else {
+        const attempts = Number(retry.attempts);
+        if (
+          !Number.isInteger(attempts) ||
+          attempts < 1 ||
+          attempts > MAX_RETRY_ATTEMPTS
+        ) {
+          errors.push(
+            `${label}: retry.attempts must be an integer from 1 to ${MAX_RETRY_ATTEMPTS}`,
+          );
+        }
+        const delayMs = Number(retry.delayMs ?? 0);
+        if (
+          !Number.isFinite(delayMs) ||
+          delayMs < 0 ||
+          delayMs > MAX_RETRY_DELAY_MS
+        ) {
+          errors.push(
+            `${label}: retry.delayMs must be between 0 and ${MAX_RETRY_DELAY_MS}`,
+          );
+        }
+      }
     }
     if (entry.externalFailure) {
       const external = entry.externalFailure;
@@ -960,6 +989,9 @@ export function classifyLayerOutcome({
       status: 'FAIL',
       reason: `timed out after ${timeoutMs}ms with count=${count ?? 'unknown'}`,
       count,
+      // The retry policy deliberately only accepts the exact transient shape
+      // observed in run 47671909637: no rows and no layer-reported error.
+      timedOut: true,
     };
   }
 
@@ -970,6 +1002,74 @@ export function classifyLayerOutcome({
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * A retry is safe only for the exact transient shape seen in run 47671909637:
+ * the layer consumed its whole budget without a single row and without
+ * reporting an error. A partial snapshot, a layer error, or a second timeout
+ * is a real failure and is never hidden by the retry.
+ */
+export function shouldRetryTimedOutVerdict(
+  verdict,
+  { attempt = 1, attempts = 1 } = {},
+) {
+  return (
+    attempt < attempts &&
+    verdict?.status === 'FAIL' &&
+    verdict.timedOut === true &&
+    verdict.count === 0 &&
+    !verdict.error
+  );
+}
+
+/**
+ * Run one layer with its manifest retry budget. `runAttempt` owns the browser
+ * interaction; this wrapper only decides whether a zero-row timeout is worth
+ * repeating. The final result always carries the attempt count and the last
+ * verdict, so a persistent timeout remains a FAIL in the report.
+ */
+export async function runLayerWithRetry({
+  layer,
+  runAttempt,
+  sleepImpl = sleep,
+}) {
+  const configuredAttempts = Number(layer.retry?.attempts ?? 1);
+  const attempts = Number.isInteger(configuredAttempts)
+    ? Math.min(MAX_RETRY_ATTEMPTS, Math.max(1, configuredAttempts))
+    : 1;
+  const delayMs = Math.min(
+    MAX_RETRY_DELAY_MS,
+    Math.max(0, Number(layer.retry?.delayMs ?? 0) || 0),
+  );
+  const started = Date.now();
+  let attempt = 0;
+  let result;
+  do {
+    attempt += 1;
+    result = await runAttempt(attempt);
+    if (
+      result?.teardown?.ok !== true ||
+      !shouldRetryTimedOutVerdict(result?.verdict, { attempt, attempts })
+    ) {
+      break;
+    }
+    await sleepImpl(delayMs);
+  } while (attempt < attempts);
+
+  return {
+    ...result,
+    attempts: attempt,
+    maxAttempts: attempts,
+    durationMs: Date.now() - started,
+    verdict: {
+      ...result.verdict,
+      reason:
+        attempt > 1
+          ? `${result.verdict.reason} (attempt ${attempt}/${attempts})`
+          : result.verdict.reason,
+    },
+  };
+}
 
 /** Read one layer's manager state with a JSON-safe stats snapshot. */
 async function layerSnapshot(page, id) {
@@ -1114,7 +1214,7 @@ async function waitForOutcome(
       };
     }
   }
-  return { snapshot, verdict, durationMs: Date.now() - started };
+  return { snapshot, verdict };
 }
 
 async function disableLayer(page, layerId) {
@@ -1219,8 +1319,10 @@ function printLayerResult(result) {
     result.count === null || result.count === undefined
       ? ''
       : ` count=${result.count}`;
+  const attempts =
+    Number(result.attempts) > 1 ? ` attempts=${result.attempts}` : '';
   console.log(
-    `  ${color(result.status.padEnd(13))} ${result.id.padEnd(22)} ${result.provider.padEnd(29)}${count} ${C.dim(`${result.durationMs}ms`)}`,
+    `  ${color(result.status.padEnd(13))} ${result.id.padEnd(22)} ${result.provider.padEnd(29)}${count}${attempts} ${C.dim(`${result.durationMs}ms`)}`,
   );
   if (result.status !== 'PASS') {
     console.log(`       ${C.dim(redactSecrets(result.reason))}`);
@@ -1448,6 +1550,7 @@ async function main() {
           reason: 'layer is not registered at runtime',
           count: null,
           durationMs: 0,
+          attempts: 0,
           stats: null,
           evidence: [],
           teardown: { ok: true, skipped: 'layer is not registered' },
@@ -1457,57 +1560,76 @@ async function main() {
         continue;
       }
 
-      const started = Date.now();
-      const evidenceStart = apiFailures.length;
-      await focusLayerView(page, layer);
-      let enableResult;
-      try {
-        enableResult = await enableLayer(
-          page,
-          layer,
-          Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
-        );
-      } catch (error) {
-        enableResult = { error: String(error?.message || error) };
-      }
+      const run = await runLayerWithRetry({
+        layer,
+        runAttempt: async () => {
+          const evidenceStart = apiFailures.length;
+          await focusLayerView(page, layer);
+          let enableResult;
+          try {
+            enableResult = await enableLayer(
+              page,
+              layer,
+              Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
+            );
+          } catch (error) {
+            enableResult = { error: String(error?.message || error) };
+          }
 
-      let outcome;
-      try {
-        outcome = await waitForOutcome(
-          page,
-          layer,
-          overpass.configured,
-          apiFailures,
-          evidenceStart,
-          enableResult,
-        );
-      } catch (error) {
-        outcome = {
-          snapshot: null,
-          verdict: {
-            status: 'FAIL',
-            reason: `polling threw: ${String(error?.message || error)}`,
-            count: null,
-          },
-          durationMs: Date.now() - started,
-        };
-      }
-      const teardown = await disableLayer(page, layer.id).catch((error) => ({
-        ok: false,
-        reason: String(error?.message || error),
-      }));
+          let outcome;
+          try {
+            outcome = await waitForOutcome(
+              page,
+              layer,
+              overpass.configured,
+              apiFailures,
+              evidenceStart,
+              enableResult,
+            );
+          } catch (error) {
+            outcome = {
+              snapshot: null,
+              verdict: {
+                status: 'FAIL',
+                reason: `polling threw: ${String(error?.message || error)}`,
+                count: null,
+              },
+            };
+          }
+          const teardown = await disableLayer(page, layer.id).catch(
+            (error) => ({
+              ok: false,
+              reason: String(error?.message || error),
+            }),
+          );
+          return {
+            snapshot: outcome.snapshot,
+            verdict: outcome.verdict,
+            teardown,
+          };
+        },
+      });
       const result = {
         id: layer.id,
         provider: layer.provider,
-        status: outcome.verdict.status,
-        reason: outcome.verdict.reason,
-        count: outcome.verdict.count ?? null,
-        durationMs: outcome.durationMs,
-        stats: outcome.snapshot?.stats ?? null,
-        evidence: outcome.verdict.evidence ?? [],
-        teardown,
+        status: run.verdict.status,
+        reason: run.verdict.reason,
+        count: run.verdict.count ?? null,
+        durationMs: run.durationMs,
+        attempts: run.attempts,
+        maxAttempts: run.maxAttempts,
+        stats: run.snapshot?.stats ?? null,
+        evidence: run.verdict.evidence ?? [],
+        teardown: run.teardown,
       };
       results.push(result);
+      if (run.attempts > 1) {
+        console.log(
+          C.dim(
+            `  ${layer.id}: ${run.attempts} attempts (zero-row timeout retry)`,
+          ),
+        );
+      }
       printLayerResult(result);
     }
 

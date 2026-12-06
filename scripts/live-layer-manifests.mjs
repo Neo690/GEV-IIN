@@ -112,6 +112,8 @@ export const KEYED_LAYERS = [
  *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
  * - unconfigured says the layer is opt-in, and names the capability probe that
  *   must confirm the omission before the outcome is accepted.
+ * - retry says how many attempts a zero-row timeout gets. A second timeout is
+ *   still a failure, and a layer error is never retried.
  */
 export const KEYLESS_LAYERS = [
   {
@@ -137,6 +139,10 @@ export const KEYLESS_LAYERS = [
     id: 'global-disasters',
     provider: 'GDACS / EFFIS / Copernicus',
     expect: { min: 1 },
+    // Run 47671909637 hit the 45 s deadline with zero rows and no layer error;
+    // a later canary run returned 22 rows in 1.4 s. Retry once, but keep a
+    // persistent timeout red and never retry a partial or errored snapshot.
+    retry: Object.freeze({ attempts: 2, delayMs: 1_500 }),
   },
   {
     id: 'satellites',
