@@ -15,6 +15,8 @@ import {
   KEYLESS_CANARY_DECISIONS,
   KEYLESS_LAYERS,
   classifyLayerOutcome,
+  confirmDirectProviderOutage,
+  directProviderProbeVerdict,
   isCredentialFailure,
   validateKeylessInventory,
   validateKeylessManifest,
@@ -205,7 +207,7 @@ test('the keyed manifest names only catalog layers and registry env vars', () =>
       `${entry.id} must use the env vars owned by ${entry.keyId}`,
     );
     assert.ok(
-      entry.externalFailure?.apiPrefix,
+      entry.externalFailure?.evidencePrefix,
       `${entry.id} must declare the provider route used to classify an outage`,
     );
   }
@@ -332,6 +334,127 @@ test('a CelesTrak 502 is an EXTERNAL failure, not an app failure', () => {
   assert.match(result.reason, /CelesTrak/);
 });
 
+test('an EMSC 502 or CORS rejection is EXTERNAL, not an app failure', () => {
+  const upstream = 'https://www.seismicportal.eu/fdsnws/event/1/query';
+  const outage = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    { evidence: [{ status: 502, url: `${upstream}?format=json` }] },
+  );
+  assert.equal(outage.status, 'EXTERNAL');
+
+  const cors = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    { evidence: [{ error: 'CORS blocked', url: `${upstream}?format=json` }] },
+  );
+  assert.equal(cors.status, 'EXTERNAL');
+
+  const appFailure = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Malformed EMSC response' } }),
+    { evidence: [] },
+  );
+  assert.equal(appFailure.status, 'FAIL');
+
+  const wrongPath = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    {
+      evidence: [
+        {
+          error: 'CORS blocked',
+          url: 'https://www.seismicportal.eu/another-endpoint',
+        },
+      ],
+    },
+  );
+  assert.equal(wrongPath.status, 'FAIL');
+});
+
+test('a direct-provider probe separates an outage from an app CORS regression', () => {
+  assert.equal(directProviderProbeVerdict({ status: 502 }).external, true);
+  assert.equal(directProviderProbeVerdict({ status: 429 }).external, true);
+  assert.equal(
+    directProviderProbeVerdict({ error: 'ECONNRESET' }).external,
+    true,
+  );
+  assert.equal(
+    directProviderProbeVerdict({ status: 200, allowOrigin: '*' }).external,
+    false,
+  );
+  assert.equal(
+    directProviderProbeVerdict({
+      status: 200,
+      allowOrigin: 'http://127.0.0.1:4173',
+      appOrigin: 'http://127.0.0.1:4173',
+    }).external,
+    false,
+  );
+  assert.equal(
+    directProviderProbeVerdict({ status: 200, allowOrigin: null }).external,
+    true,
+  );
+  assert.equal(directProviderProbeVerdict({ status: 403 }).external, false);
+});
+
+test('a direct-provider probe trusts recorded 5xx and checks CORS-only failures', async () => {
+  const emsc = layer('emsc-seismic');
+  const upstream =
+    'https://www.seismicportal.eu/fdsnws/event/1/query?format=json';
+  let calls = 0;
+  const answer = (status, allowOrigin) => async () => {
+    calls++;
+    return new Response('{}', {
+      status,
+      headers: allowOrigin
+        ? { 'access-control-allow-origin': allowOrigin }
+        : {},
+    });
+  };
+
+  const recorded = await confirmDirectProviderOutage(
+    emsc,
+    [{ status: 502, url: upstream }],
+    { fetchImpl: answer(200, '*') },
+  );
+  assert.equal(recorded.external, true);
+  assert.equal(calls, 0, 'a recorded 5xx is trusted without a second request');
+
+  const healthy = await confirmDirectProviderOutage(
+    emsc,
+    [{ error: 'CORS blocked', url: upstream }],
+    { fetchImpl: answer(200, '*') },
+  );
+  assert.equal(healthy.external, false);
+  assert.match(healthy.reason, /with CORS \*/);
+
+  const noCors = await confirmDirectProviderOutage(
+    emsc,
+    [{ error: 'CORS blocked', url: upstream }],
+    { fetchImpl: answer(200, null) },
+  );
+  assert.equal(noCors.external, true);
+
+  const outage = await confirmDirectProviderOutage(
+    emsc,
+    [{ error: 'CORS blocked', url: upstream }],
+    { fetchImpl: answer(502, null) },
+  );
+  assert.equal(outage.external, true);
+
+  const unreachable = await confirmDirectProviderOutage(
+    emsc,
+    [{ error: 'CORS blocked', url: upstream }],
+    {
+      fetchImpl: async () => {
+        throw new Error('ECONNRESET');
+      },
+    },
+  );
+  assert.equal(unreachable.external, true);
+});
+
 test('a declared external error without scoped transient evidence is a FAIL', () => {
   const result = classify(
     'satellites',
@@ -341,7 +464,10 @@ test('a declared external error without scoped transient evidence is a FAIL', ()
     },
   );
   assert.equal(result.status, 'FAIL');
-  assert.match(result.reason, /no 429\/502\/503\/504 or request failure/);
+  assert.match(
+    result.reason,
+    /no transient provider response or request failure/,
+  );
 
   // A bare 500 can be the app's own proxy failure; it is not proof that the
   // upstream provider was the cause.

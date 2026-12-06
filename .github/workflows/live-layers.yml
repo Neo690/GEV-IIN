@@ -111,7 +111,7 @@ jobs:
 
       - name: Start keyless preview
         run: |
-          npx vite preview --port "$PREVIEW_PORT" --strictPort > preview-keyless.log 2>&1 &
+          npx vite preview --host 127.0.0.1 --port "$PREVIEW_PORT" --strictPort > preview-keyless.log 2>&1 &
           for attempt in $(seq 1 90); do
             curl -sf "http://127.0.0.1:$PREVIEW_PORT/" > /dev/null && exit 0
             sleep 2
@@ -146,7 +146,9 @@ jobs:
           GFW_API_TOKEN: ${{ secrets.GFW_API_TOKEN }}
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: |
-          npx vite preview --port "$KEYED_PREVIEW_PORT" --strictPort > preview-keyed.log 2>&1 &
+          # The keyless preview already holds Vite's per-project command lock
+          # on 4173; this gate deliberately runs a second server on 4174.
+          npx vite preview --host 127.0.0.1 --port "$KEYED_PREVIEW_PORT" --strictPort --bypass-lock > preview-keyed.log 2>&1 &
           for attempt in $(seq 1 90); do
             curl -sf "http://127.0.0.1:$KEYED_PREVIEW_PORT/" > /dev/null && exit 0
             sleep 2

@@ -15,10 +15,13 @@
  *                 /status probe confirmed configured=false (e.g. Overpass with
  *                 no OVERPASS_UPSTREAMS) and the layer said so cleanly.
  *   EXTERNAL      the layer failed because its declared upstream did: a scoped
- *                 /api prefix returned 429/502/503/504 or the request failed.
- *                 A bare 500 is not proof and stays FAIL. A missing or rejected
- *                 credential also stays FAIL. This is evidence-based; a matching
- *                 error string alone is not enough.
+ *                 evidence prefix (an app /api route, or a direct provider URL
+ *                 for a browser-direct layer) returned 429/502/503/504 or the
+ *                 request failed. A direct-provider URL is re-probed server-side
+ *                 so a healthy upstream plus a browser-only CORS failure stays
+ *                 FAIL, not a false green. A bare 500 is not proof. A missing
+ *                 or rejected credential also stays FAIL. This is evidence-based;
+ *                 a matching error string alone is not enough.
  *   FAIL          the app failed, returned a silent zero, contradicted its
  *                 capability probe, or surfaced an error with no declared
  *                 external cause.
@@ -120,8 +123,9 @@ const C = {
  *
  * - expect.min is the number of rows a healthy keyless source provides.
  * - externalFailure says an outage of that provider is a classified EXTERNAL
- *   outcome, not an app failure. apiPrefix scopes the evidence to the app route
- *   that proxies that provider.
+ *   outcome, not an app failure. evidencePrefix scopes the evidence to the app route
+ *   that proxies that provider, or to the direct https URL of a browser-read
+ *   provider; the latter is confirmed by a server-side probe before it counts.
  * - allowEmpty says a zero-row feed is legitimate only when the layer marks
  *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
  * - unconfigured says the layer is opt-in, and names the capability probe that
@@ -136,7 +140,7 @@ export const KEYED_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/firms',
+      evidencePrefix: '/api/firms',
       reason:
         'NASA FIRMS can rate-limit or time out; /api/firms serves its stale cache instead of returning a fresh failure.',
     },
@@ -149,7 +153,7 @@ export const KEYED_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/conflicts',
+      evidencePrefix: '/api/conflicts',
       reason:
         'ACLED can fail upstream while the proxy is healthy; the layer then has no fresh conflict snapshot.',
     },
@@ -160,9 +164,13 @@ export const KEYED_LAYERS = [
     keyId: 'global-fishing-watch',
     env: ['GFW_API_TOKEN'],
     expect: { min: 1 },
+    // The app opens over Austin, which is inland: GFW correctly answers an
+    // empty report there. Point the gate at the Gulf of Mexico so the key is
+    // exercised against water where fishing effort can actually be reported.
+    view: { lat: 25.5, lon: -90.0, alt: 120_000 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/fishing-effort',
+      evidencePrefix: '/api/fishing-effort',
       reason:
         'Global Fishing Watch can rate-limit or time out independently of the app proxy.',
     },
@@ -178,7 +186,7 @@ export const KEYED_LAYERS = [
     view: { lat: 30.2672, lon: -97.7431, alt: 2500 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/tomtom',
+      evidencePrefix: '/api/tomtom',
       reason:
         'TomTom can rate-limit or time out; the tile proxy then has no live flow to prove the key against.',
     },
@@ -373,6 +381,14 @@ export const KEYLESS_LAYERS = [
     id: 'emsc-seismic',
     provider: 'EMSC',
     expect: { min: 1 },
+    externalFailure: {
+      // This layer reads EMSC directly from the browser, so an upstream 502
+      // or a response without CORS headers reaches us as "Failed to fetch".
+      // Both are provider outages, not app regressions.
+      evidencePrefix: 'https://www.seismicportal.eu/fdsnws/event/1/query',
+      reason:
+        'EMSC intermittently answers 502 or omits CORS headers; the browser then has no fresh seismic snapshot.',
+    },
   },
   {
     id: 'global-disasters',
@@ -385,7 +401,7 @@ export const KEYLESS_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 60_000,
     externalFailure: {
-      apiPrefix: '/api/celestrak/',
+      evidencePrefix: '/api/celestrak/',
       reason:
         'CelesTrak regularly 502s or times out; the app surfaces "CelesTrak unreachable" and keeps its previous catalog.',
     },
@@ -516,12 +532,13 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
     }
     if (entry.externalFailure) {
       const external = entry.externalFailure;
+      const prefix = external.evidencePrefix;
       if (
-        typeof external.apiPrefix !== 'string' ||
-        !external.apiPrefix.startsWith('/api/')
+        typeof prefix !== 'string' ||
+        !(prefix.startsWith('/api/') || /^https:\/\/[^/]+\//.test(prefix))
       ) {
         errors.push(
-          `${label}: externalFailure.apiPrefix must start with /api/`,
+          `${label}: externalFailure.evidencePrefix must be an /api/ route or an absolute https provider URL`,
         );
       }
       if (typeof external.reason !== 'string' || !external.reason.trim()) {
@@ -732,8 +749,87 @@ const minRows = (layer) => Number(layer.expect?.min ?? 1);
 
 const TRANSIENT_UPSTREAM_STATUSES = new Set([429, 502, 503, 504]);
 
+/**
+ * A direct-provider failure is only external when a server-side probe agrees.
+ * The browser cannot tell an upstream 502 from an app-side CORS regression;
+ * Node can read the status and the provider's CORS header, so it decides.
+ * Pure and exported for the unit test.
+ */
+export function directProviderProbeVerdict({
+  error = null,
+  status = null,
+  allowOrigin = null,
+  appOrigin = '',
+} = {}) {
+  if (error) return { external: true, reason: `probe failed: ${error}` };
+  const code = Number(status);
+  if (code === 429 || code >= 500)
+    return { external: true, reason: `probe answered HTTP ${code}` };
+  if (code >= 200 && code < 400) {
+    const allowed = allowOrigin === '*' || allowOrigin === appOrigin;
+    return allowed
+      ? {
+          external: false,
+          reason: `upstream answered HTTP ${code} with CORS ${allowOrigin}`,
+        }
+      : {
+          external: true,
+          reason: `upstream answered HTTP ${code} without an allowed CORS header`,
+        };
+  }
+  return { external: false, reason: `probe answered HTTP ${code}` };
+}
+
+export async function confirmDirectProviderOutage(
+  layer,
+  evidence,
+  {
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    appOrigin = APP_ORIGIN,
+  } = {},
+) {
+  const prefix = layer.externalFailure?.evidencePrefix || '';
+  if (!/^https:\/\//.test(prefix)) return { external: true };
+  const hits = (evidence || []).filter(
+    (entry) =>
+      String(entry?.url || '').startsWith(prefix) &&
+      (TRANSIENT_UPSTREAM_STATUSES.has(Number(entry.status)) ||
+        Boolean(entry.error)),
+  );
+  if (!hits.length)
+    return { external: false, reason: 'no provider URL to probe' };
+  // An exact transient response from the provider is proof on its own; a
+  // second request could hit a healthy node and hide a real outage.
+  const recorded = hits.find((entry) =>
+    TRANSIENT_UPSTREAM_STATUSES.has(Number(entry.status)),
+  );
+  if (recorded)
+    return { external: true, reason: `recorded HTTP ${recorded.status}` };
+  const hit = hits.find((entry) => entry.error);
+  if (!hit) return { external: false, reason: 'no provider URL to probe' };
+  try {
+    const response = await fetchImpl(hit.url, {
+      headers: { Origin: appOrigin },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const verdict = directProviderProbeVerdict({
+      status: response.status,
+      allowOrigin: response.headers.get('access-control-allow-origin'),
+      appOrigin,
+    });
+    await response.body?.cancel?.().catch?.(() => {});
+    return verdict;
+  } catch (error) {
+    return {
+      external: true,
+      reason: `probe failed: ${String(error?.message || error)}`,
+    };
+  }
+}
+
 function externalEvidence(layer, evidence) {
-  const prefix = layer.externalFailure?.apiPrefix || '';
+  const prefix = layer.externalFailure?.evidencePrefix || '';
   const hits = (Array.isArray(evidence) ? evidence : []).filter(
     (hit) =>
       hit &&
@@ -754,7 +850,7 @@ function externalVerdict(layer, evidence, { count, error }) {
   if (!hits.ok) {
     return {
       status: 'FAIL',
-      reason: `${error ? `layer error ${JSON.stringify(error)}` : 'layer did not settle'} is declared external, but no 429/502/503/504 or request failure hit ${layer.externalFailure?.apiPrefix}`,
+      reason: `${error ? `layer error ${JSON.stringify(error)}` : 'layer did not settle'} is declared external, but no transient provider response or request failure hit ${layer.externalFailure?.evidencePrefix}`,
       count,
       error,
       evidence: [],
@@ -1053,6 +1149,20 @@ async function waitForOutcome(
       errorOverride: enableResult?.error || null,
     });
   }
+  if (verdict.status === 'EXTERNAL') {
+    const probe = await confirmDirectProviderOutage(
+      layer,
+      apiFailures.slice(evidenceStart),
+    );
+    if (!probe.external) {
+      verdict = {
+        ...verdict,
+        status: 'FAIL',
+        reason: `${verdict.reason}; server-side probe contradicted it: ${probe.reason}`,
+        evidence: [],
+      };
+    }
+  }
   return { snapshot, verdict, durationMs: Date.now() - started };
 }
 
@@ -1176,7 +1286,7 @@ function printList(manifest) {
     const policies = [
       `min=${minRows(layer)}`,
       layer.externalFailure
-        ? `external=${layer.externalFailure.apiPrefix}`
+        ? `external=${layer.externalFailure.evidencePrefix}`
         : null,
       layer.allowEmpty ? 'allow-empty' : null,
       layer.unconfigured ? `unconfigured=${layer.unconfigured.env}` : null,
@@ -1268,6 +1378,21 @@ async function main() {
   const pageErrors = [];
   const consoleErrors = [];
   const apiFailures = [];
+  // A direct browser provider (EMSC) cannot use the same-origin /api filter:
+  // its transient 5xx and CORS failures are still external evidence. Keep the
+  // declared upstream prefixes so unrelated third-party noise stays out.
+  const externalPrefixes = selected
+    .map((layer) => layer.externalFailure?.evidencePrefix)
+    .filter(Boolean);
+  const scopedExternalUrl = (rawUrl) =>
+    externalPrefixes.some((prefix) => rawUrl.startsWith(prefix));
+  const failureUrl = (rawUrl) => {
+    if (rawUrl.startsWith(APP_ORIGIN) && rawUrl.includes('/api/')) {
+      const url = new URL(rawUrl);
+      return `${url.pathname}${url.search}`;
+    }
+    return scopedExternalUrl(rawUrl) ? rawUrl : null;
+  };
   try {
     const page = await browser.newPage();
     page.on('pageerror', (error) => {
@@ -1276,6 +1401,19 @@ async function main() {
     page.on('console', (message) => {
       if (message.type() !== 'error') return;
       const text = message.text();
+      // A CORS rejection is a failed request for the layer, even though the
+      // browser may have received an opaque 200/5xx from the provider.
+      const cors = text.match(
+        /Access to fetch at '([^']+)' from origin .* blocked by CORS policy/i,
+      );
+      if (cors && scopedExternalUrl(cors[1])) {
+        apiFailures.push({
+          kind: 'network',
+          error: 'CORS blocked',
+          url: cors[1],
+          at: Date.now(),
+        });
+      }
       if (
         /Failed to load resource|net::ERR_|WebGL|GPU stall|DevTools/i.test(text)
       ) {
@@ -1284,26 +1422,19 @@ async function main() {
       consoleErrors.push(text);
     });
     page.on('response', (response) => {
-      const rawUrl = response.url();
-      if (!rawUrl.startsWith(APP_ORIGIN) || !rawUrl.includes('/api/')) return;
       const status = response.status();
-      if (status < 500) return;
-      const url = new URL(rawUrl);
-      apiFailures.push({
-        kind: 'http',
-        status,
-        url: `${url.pathname}${url.search}`,
-        at: Date.now(),
-      });
+      if (status !== 429 && status < 500) return;
+      const url = failureUrl(response.url());
+      if (!url) return;
+      apiFailures.push({ kind: 'http', status, url, at: Date.now() });
     });
     page.on('requestfailed', (request) => {
-      const rawUrl = request.url();
-      if (!rawUrl.startsWith(APP_ORIGIN) || !rawUrl.includes('/api/')) return;
-      const url = new URL(rawUrl);
+      const url = failureUrl(request.url());
+      if (!url) return;
       apiFailures.push({
         kind: 'network',
         error: request.failure()?.errorText || 'request failed',
-        url: `${url.pathname}${url.search}`,
+        url,
         at: Date.now(),
       });
     });
