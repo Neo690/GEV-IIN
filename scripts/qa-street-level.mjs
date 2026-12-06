@@ -253,11 +253,26 @@ const getUI = (page) =>
       .module.getUIState(),
   );
 
-const statusIs = (page, text) =>
+// The button label is translated, so assert the state it represents rather
+// than its English text. This keeps the gate runnable outside an en-US browser.
+const statusIs = (page, state) =>
   page.waitForFunction(
-    (want) => document.getElementById('sl-status').textContent === want,
+    (want) => {
+      const status = document.getElementById('sl-status');
+      const ui = window.__godsEyeView.dataManager.layers
+        .get('street-level')
+        .module.getUIState();
+      if (!status || !status.textContent.trim()) return false;
+      if (want === 'ON')
+        return status.getAttribute('aria-pressed') === 'true' && ui.enabled;
+      if (want === 'OFF')
+        return status.getAttribute('aria-pressed') === 'false' && !ui.enabled;
+      if (want === 'KEY REQUIRED') return ui.keyRequired === true;
+      if (want === 'KEY REJECTED') return ui.keyRejected === true;
+      return false;
+    },
     { timeout: 30_000 },
-    text,
+    state,
   );
 
 const waitForCoverage = (page) =>
@@ -404,7 +419,14 @@ async function main() {
       (await puppeteer.executablePath()),
     defaultViewport: VIEWPORT,
     protocolTimeout: 300_000,
-    args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader'],
+    // The assertions below read English labels; pin the browser locale so the
+    // gate does not depend on the host's system language.
+    args: [
+      '--no-sandbox',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--lang=en-US',
+    ],
   });
   let count = 0;
   const skips = [];
