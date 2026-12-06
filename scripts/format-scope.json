@@ -13,6 +13,7 @@
   "scripts/fixtures/layer-activation/schema-probes.mjs",
   "scripts/fixtures/layer-activation/schema-snapshots.json",
   "scripts/qa-keyless-live-layers.mjs",
+  "scripts/qa-emsc-upstream-relay.mjs",
   "scripts/qa-keyless-live-layers.test.mjs",
   "scripts/layer-activation-coverage.json",
   "scripts/fixtures/layer-activation/network.mjs",

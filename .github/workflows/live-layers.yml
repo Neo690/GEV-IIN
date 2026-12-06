@@ -138,6 +138,12 @@ jobs:
           fi
           npm run qa:keyless-layers -- "${args[@]}"
 
+      # Runs after the live gate so its independent CORS/429 evidence still
+      # appears when another keyless layer fails.
+      - name: EMSC CORS/429 relay integration
+        if: ${{ !cancelled() }}
+        run: npm run qa:emsc-upstream-relay
+
       # A keyed failure must not hide the keyless result, so this starts even
       # when the keyless gate failed. A successful build is the only prerequisite:
       # an install/static-test/build failure skips the keyed path, while a

@@ -8,4 +8,6 @@
   rather than an unparsable empty body. The live canary now treats the relay's
   transient failures as EMSC's external evidence and drops the special
   browser-direct probe, so an outage stays EXTERNAL while an app-side failure
-  still fails the gate.
+  still fails the gate. A browser integration gate builds a minimal local
+  preview, forces the direct read to fail with a real CORS refusal and with a
+  429, and proves the resulting `/api/upstream` request reaches SeismicPortal.
