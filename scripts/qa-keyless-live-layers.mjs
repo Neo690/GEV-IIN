@@ -385,7 +385,7 @@ export const KEYLESS_LAYERS = [
       // This layer reads EMSC directly from the browser, so an upstream 502
       // or a response without CORS headers reaches us as "Failed to fetch".
       // Both are provider outages, not app regressions.
-      evidencePrefix: 'https://www.seismicportal.eu/',
+      evidencePrefix: 'https://www.seismicportal.eu/fdsnws/event/1/query',
       reason:
         'EMSC intermittently answers 502 or omits CORS headers; the browser then has no fresh seismic snapshot.',
     },

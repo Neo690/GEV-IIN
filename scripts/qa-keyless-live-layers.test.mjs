@@ -356,6 +356,20 @@ test('an EMSC 502 or CORS rejection is EXTERNAL, not an app failure', () => {
     { evidence: [] },
   );
   assert.equal(appFailure.status, 'FAIL');
+
+  const wrongPath = classify(
+    'emsc-seismic',
+    snapshot({ stats: { count: 0, error: 'Failed to fetch' } }),
+    {
+      evidence: [
+        {
+          error: 'CORS blocked',
+          url: 'https://www.seismicportal.eu/another-endpoint',
+        },
+      ],
+    },
+  );
+  assert.equal(wrongPath.status, 'FAIL');
 });
 
 test('a direct-provider probe separates an outage from an app CORS regression', () => {
