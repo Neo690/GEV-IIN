@@ -12,23 +12,9 @@
  */
 
 /**
- * The gate's contract. These 15 layers were the temporary live pass; keeping
- * them in one list makes the policy for each upstream reviewable. The list is
- * an execution policy, not the inventory: validateKeylessInventory() derives
- * the full keyless candidate set from the layers' key declarations and
- * requires every candidate to have an include or exclude decision in
- * KEYLESS_CANARY_DECISIONS, which stays with the runner.
- *
- * - expect.min is the number of rows a healthy keyless source provides.
- * - externalFailure says an outage of that provider is a classified EXTERNAL
- *   outcome, not an app failure. evidencePrefix scopes the evidence to the app
- *   route that proxies that provider, or to the direct https URL of a
- *   browser-read provider; the latter is confirmed by a server-side probe
- *   before it counts.
- * - allowEmpty says a zero-row feed is legitimate only when the layer marks
- *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
- * - unconfigured says the layer is opt-in, and names the capability probe that
- *   must confirm the omission before the outcome is accepted.
+ * Keyed live layers. These five layers need a provider credential; the keyed
+ * gate runs only the ones whose env vars are present, and a missing credential
+ * is a skipped layer, never an EXTERNAL outage.
  */
 export const KEYED_LAYERS = [
   {
@@ -108,6 +94,25 @@ export const KEYED_LAYERS = [
   },
 ];
 
+/**
+ * The gate's contract. These 15 layers were the temporary live pass; keeping
+ * them in one list makes the policy for each upstream reviewable. The list is
+ * an execution policy, not the inventory: validateKeylessInventory() derives
+ * the full keyless candidate set from the layers' key declarations and
+ * requires every candidate to have an include or exclude decision in
+ * KEYLESS_CANARY_DECISIONS, which stays with the runner.
+ *
+ * - expect.min is the number of rows a healthy keyless source provides.
+ * - externalFailure says an outage of that provider is a classified EXTERNAL
+ *   outcome, not an app failure. evidencePrefix scopes the evidence to the app
+ *   route that proxies that provider, or to the direct https URL of a
+ *   browser-read provider; the latter is confirmed by a server-side probe
+ *   before it counts.
+ * - allowEmpty says a zero-row feed is legitimate only when the layer marks
+ *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
+ * - unconfigured says the layer is opt-in, and names the capability probe that
+ *   must confirm the omission before the outcome is accepted.
+ */
 export const KEYLESS_LAYERS = [
   {
     id: 'earthquakes',
