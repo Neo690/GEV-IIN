@@ -2915,7 +2915,13 @@
       "src/layers/cameraAdvisories/records.js",
       "src/layers/cameraAdvisories/source.js",
       "src/layers/cameraAdvisories/index.js",
-      "src/app/layers/cameraAdvisories.js"
+      "src/app/layers/cameraAdvisories.js",
+      "src/scenes/cameraLens.js",
+      "src/director/lens.js",
+      "src/vcam/controller.js",
+      "src/vcam/rig.js",
+      "src/vcam/qr.js",
+      "src/ui/vcamPanel.js"
     ],
     "external": [
       "hls.js",
