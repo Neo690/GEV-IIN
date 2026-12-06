@@ -21,8 +21,10 @@
  *
  * - expect.min is the number of rows a healthy keyless source provides.
  * - externalFailure says an outage of that provider is a classified EXTERNAL
- *   outcome, not an app failure. apiPrefix scopes the evidence to the app route
- *   that proxies that provider.
+ *   outcome, not an app failure. evidencePrefix scopes the evidence to the app
+ *   route that proxies that provider, or to the direct https URL of a
+ *   browser-read provider; the latter is confirmed by a server-side probe
+ *   before it counts.
  * - allowEmpty says a zero-row feed is legitimate only when the layer marks
  *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
  * - unconfigured says the layer is opt-in, and names the capability probe that
@@ -37,7 +39,7 @@ export const KEYED_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/firms',
+      evidencePrefix: '/api/firms',
       reason:
         'NASA FIRMS can rate-limit or time out; /api/firms serves its stale cache instead of returning a fresh failure.',
     },
@@ -50,7 +52,7 @@ export const KEYED_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/conflicts',
+      evidencePrefix: '/api/conflicts',
       reason:
         'ACLED can fail upstream while the proxy is healthy; the layer then has no fresh conflict snapshot.',
     },
@@ -61,9 +63,13 @@ export const KEYED_LAYERS = [
     keyId: 'global-fishing-watch',
     env: ['GFW_API_TOKEN'],
     expect: { min: 1 },
+    // The app opens over Austin, which is inland: GFW correctly answers an
+    // empty report there. Point the gate at the Gulf of Mexico so the key is
+    // exercised against water where fishing effort can actually be reported.
+    view: { lat: 25.5, lon: -90.0, alt: 120_000 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/fishing-effort',
+      evidencePrefix: '/api/fishing-effort',
       reason:
         'Global Fishing Watch can rate-limit or time out independently of the app proxy.',
     },
@@ -79,7 +85,7 @@ export const KEYED_LAYERS = [
     view: { lat: 30.2672, lon: -97.7431, alt: 2500 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/tomtom',
+      evidencePrefix: '/api/tomtom',
       reason:
         'TomTom can rate-limit or time out; the tile proxy then has no live flow to prove the key against.',
     },
@@ -95,7 +101,7 @@ export const KEYED_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 90_000,
     externalFailure: {
-      apiPrefix: '/api/vessels',
+      evidencePrefix: '/api/vessels',
       reason:
         'AISStream can rate-limit, reject the socket or stop delivering positions independently of the app proxy.',
     },
@@ -112,6 +118,15 @@ export const KEYLESS_LAYERS = [
     id: 'emsc-seismic',
     provider: 'EMSC',
     expect: { min: 1 },
+    externalFailure: {
+      // This layer reads EMSC directly from the browser, so an upstream 502
+      // or a response without CORS headers reaches us as "Failed to fetch".
+      // Both are provider outages, not app regressions. The server-side probe
+      // keeps a healthy upstream with a browser-only CORS failure red.
+      evidencePrefix: 'https://www.seismicportal.eu/fdsnws/event/1/query',
+      reason:
+        'EMSC intermittently answers 502 or omits CORS headers; the browser then has no fresh seismic snapshot.',
+    },
   },
   {
     id: 'global-disasters',
@@ -124,7 +139,7 @@ export const KEYLESS_LAYERS = [
     expect: { min: 1 },
     timeoutMs: 60_000,
     externalFailure: {
-      apiPrefix: '/api/celestrak/',
+      evidencePrefix: '/api/celestrak/',
       reason:
         'CelesTrak regularly 502s or times out; the app surfaces "CelesTrak unreachable" and keeps its previous catalog.',
     },
