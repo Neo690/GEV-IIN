@@ -768,6 +768,21 @@ test('a zero-row timeout retries once and accepts a recovered layer', async () =
   assert.match(run.verdict.reason, /attempt 2\/2/);
 });
 
+test('retry duration follows the timeout-bounded wait, not teardown', async () => {
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) =>
+      attempt === 1
+        ? { ...timedOutAttempt(), durationMs: 45_000 }
+        : { ...passedAttempt(), durationMs: 1_000 },
+  });
+
+  assert.equal(run.verdict.status, 'PASS');
+  assert.equal(run.durationMs, 46_000);
+  assert.ok(Number.isFinite(run.totalDurationMs));
+});
+
 test('a first-pass layer reports one attempt, not its retry budget', async () => {
   const calls = [];
   const run = await runLayerWithRetry({

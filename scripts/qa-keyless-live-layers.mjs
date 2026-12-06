@@ -1027,6 +1027,10 @@ export function shouldRetryTimedOutVerdict(
  * interaction; this wrapper only decides whether a zero-row timeout is worth
  * repeating. The final result always carries the attempt count and the last
  * verdict, so a persistent timeout remains a FAIL in the report.
+ *
+ * `durationMs` is the sum of the timeout-bounded wait durations, so it stays
+ * comparable with `timeoutMs`. `totalDurationMs` adds focus, enable, retry
+ * delays and teardown for diagnostics.
  */
 export async function runLayerWithRetry({
   layer,
@@ -1044,9 +1048,13 @@ export async function runLayerWithRetry({
   const started = Date.now();
   let attempt = 0;
   let result;
+  let durationMs = 0;
   do {
     attempt += 1;
     result = await runAttempt(attempt);
+    durationMs += Number.isFinite(Number(result?.durationMs))
+      ? Number(result.durationMs)
+      : 0;
     if (
       result?.teardown?.ok !== true ||
       !shouldRetryTimedOutVerdict(result?.verdict, { attempt, attempts })
@@ -1060,7 +1068,8 @@ export async function runLayerWithRetry({
     ...result,
     attempts: attempt,
     maxAttempts: attempts,
-    durationMs: Date.now() - started,
+    durationMs,
+    totalDurationMs: Date.now() - started,
     verdict: {
       ...result.verdict,
       reason:
@@ -1214,7 +1223,7 @@ async function waitForOutcome(
       };
     }
   }
-  return { snapshot, verdict };
+  return { snapshot, verdict, durationMs: Date.now() - started };
 }
 
 async function disableLayer(page, layerId) {
@@ -1550,6 +1559,7 @@ async function main() {
           reason: 'layer is not registered at runtime',
           count: null,
           durationMs: 0,
+          totalDurationMs: 0,
           attempts: 0,
           stats: null,
           evidence: [],
@@ -1605,6 +1615,7 @@ async function main() {
           return {
             snapshot: outcome.snapshot,
             verdict: outcome.verdict,
+            durationMs: outcome.durationMs ?? 0,
             teardown,
           };
         },
@@ -1616,6 +1627,7 @@ async function main() {
         reason: run.verdict.reason,
         count: run.verdict.count ?? null,
         durationMs: run.durationMs,
+        totalDurationMs: run.totalDurationMs,
         attempts: run.attempts,
         maxAttempts: run.maxAttempts,
         stats: run.snapshot?.stats ?? null,
