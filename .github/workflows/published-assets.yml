@@ -25,6 +25,12 @@ name: Published assets gate
 #
 # The gate runs on the default branch (a `workflow_run` job always does), so it
 # checks the released artifacts with the checks that branch has merged.
+#
+# Each publisher completion triggers the gate, so the first one to finish must
+# not read the other two mid-upload. The readiness preflight below watches the
+# publisher runs for the same commit. It waits for them, and if they outlast a
+# bounded wait it defers with a notice; the last publisher completion triggers
+# a fresh gate that verifies the fully published releases.
 on:
   workflow_run:
     workflows: ['Windows installer', 'Android APK', 'iOS app']
@@ -35,6 +41,8 @@ on:
 
 permissions:
   contents: read
+  # The readiness preflight reads the runs of the other two publishers.
+  actions: read
 
 jobs:
   verify:
@@ -50,8 +58,9 @@ jobs:
     # would still cancel a real gate. A skipped job never enters this group.
     concurrency:
       group: published-assets-gate
-      # Three publishers can finish seconds apart; the surviving run checks the
-      # same rolling releases, so a cancelled duplicate only saves a download.
+      # Three publishers can finish seconds apart. The last completion starts
+      # the run that sees every publisher settled; waiting duplicates are
+      # cancelled, which is exactly what makes the final run authoritative.
       cancel-in-progress: true
     steps:
       - name: Check out source
@@ -64,15 +73,27 @@ jobs:
         with:
           node-version: 24.14.0
 
+      # A workflow_run event is one publisher finishing, not all three. Ask
+      # GitHub whether its siblings for the same commit are still active. The
+      # preflight sets ready=false when they outlast the bounded wait, so this
+      # gate stays green and the final publisher completion verifies instead.
+      - name: Wait for the other publishers
+        id: readiness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/published-assets-ready.mjs
+
       # aapt2 and apksigner come from the Android SDK the ubuntu image installs;
       # the APK workflow already depends on the same `$ANDROID_HOME/build-tools`.
       # Printing the path means a missing tool is a named failure, not a mystery.
       - name: Report the Android tools
+        if: steps.readiness.outputs.ready == 'true'
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
           ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null || echo 'no build-tools directory'
 
       - name: Verify the published assets
+        if: steps.readiness.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           # Every secret the iOS packaging job needs. Absent, that job is

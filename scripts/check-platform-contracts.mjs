@@ -49,6 +49,7 @@ export const PLATFORM_FILES = Object.freeze([
   'scripts/prepare-ios-payload.mjs',
   'scripts/build-clock.mjs',
   'scripts/release-provenance.mjs',
+  'scripts/published-assets-ready.mjs',
   'scripts/verify-published-assets.mjs',
   'src/updates/updateChannel.js',
   '.github/workflows/windows-installer.yml',
@@ -812,6 +813,7 @@ export function evaluatePlatformContracts(files) {
   );
 
   const gateWorkflow = textOf(files, '.github/workflows/published-assets.yml');
+  const readiness = textOf(files, 'scripts/published-assets-ready.mjs');
   const provenance = textOf(files, 'scripts/release-provenance.mjs');
   const provenanceWorkflows = Object.values(RELEASE_CHANNELS).map(
     (channel) => channel.workflow,
@@ -846,11 +848,17 @@ export function evaluatePlatformContracts(files) {
         gateWorkflow.includes("'Android APK'") &&
         gateWorkflow.includes("'iOS app'") &&
         gateWorkflow.includes('cron:') &&
+        gateWorkflow.includes('actions: read') &&
+        gateWorkflow.includes('node scripts/published-assets-ready.mjs') &&
+        gateWorkflow.includes("steps.readiness.outputs.ready == 'true'") &&
+        ['Windows installer', 'Android APK', 'iOS app'].every((name) =>
+          readiness.includes(`'${name}'`),
+        ) &&
         gateWorkflow.includes('node scripts/verify-published-assets.mjs') &&
         gateWorkflow.includes('--repo') &&
         gateWorkflow.includes('--json published-assets.json') &&
         gateWorkflow.includes('if: always()'),
-      'the published-assets gate runs after all three publishers and daily, and keeps its report',
+      'the published-assets gate waits for all three publisher workflows before verifying, runs daily, and keeps its report',
     ),
   );
 

@@ -354,6 +354,15 @@ test('a gate that stops keeping its report is caught', () => {
   assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
 });
 
+test('a gate that stops waiting for the other publishers is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    'node scripts/published-assets-ready.mjs',
+    '',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
 test('a payload that stops rejecting credential files is caught', () => {
   const files = mutate(
     'desktop/prepare-payload.mjs',
