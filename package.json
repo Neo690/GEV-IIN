@@ -79,7 +79,7 @@
     "@jtarrio/webrtlsdr": "^3.0.7",
     "@mapbox/vector-tile": "^3.0.0",
     "@meri-imperiumi/eccodes-wasm": "^2.48.2",
-    "cesium": "^1.148.0",
+    "cesium": "^1.148.1",
     "egm96-universal": "^1.1.1",
     "ffmpeg-static": "^5.3.0",
     "hls.js": "^1.7.4",
@@ -92,7 +92,7 @@
     "onnxruntime-node": "^1.20.1"
   },
   "devDependencies": {
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "puppeteer": "^25.19.0",
     "sharp": "^0.35.6",
     "vite": "^8.4.1",
