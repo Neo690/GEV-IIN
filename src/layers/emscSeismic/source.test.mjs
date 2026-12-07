@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildEmscQueryUrl,
-  buildUpstreamUrl,
   createEmscEarthquakeSource,
   fdsnFormatInstant,
 } from './source.js';
@@ -77,28 +76,13 @@ test('buildEmscQueryUrl targets the 24h M2.5+ json window for the requested mome
   assert.equal(parsed.searchParams.get('endtime'), '2026-11-03T08:00:00');
 });
 
-test('buildUpstreamUrl encodes the whole FDSN query as the relay target', () => {
-  const direct = buildEmscQueryUrl({ now: NOW });
-  const relay = buildUpstreamUrl(direct);
-  assert.ok(relay.startsWith('/api/upstream?url='));
-  assert.equal(relayedTarget(relay), direct);
-});
-
-test('a direct feed is validated whole, and a direct 204 is an empty snapshot', async () => {
+test('a direct feed is validated whole', async () => {
   let calls = 0;
   const rows = await sourceWith(async () => {
     calls += 1;
     return response(200, feed(FEATURE));
   }).getSnapshot();
   assert.deepEqual(rows, [ROW]);
-  assert.equal(calls, 1);
-
-  calls = 0;
-  const empty = await sourceWith(async () => {
-    calls += 1;
-    return response(204);
-  }).getSnapshot();
-  assert.deepEqual(empty, []);
   assert.equal(calls, 1);
 });
 
@@ -127,16 +111,19 @@ test('a transient direct answer also retries through the relay', async () => {
   assert.equal(relayedTarget(calls[1]), calls[0]);
 });
 
-test('a relay 204 remains an empty snapshot rather than an empty JSON body', async () => {
-  const calls = [];
-  const source = sourceWith(async (url) => {
-    calls.push(url);
-    if (calls.length === 1) throw new TypeError('Failed to fetch');
-    return response(204);
-  });
+test('a 204 from the direct read or the relay is an empty snapshot, never an empty JSON body', async () => {
+  const read = async (relayFirst) => {
+    let calls = 0;
+    const rows = await sourceWith(async () => {
+      calls += 1;
+      if (relayFirst && calls === 1) throw new TypeError('Failed to fetch');
+      return response(204);
+    }).getSnapshot();
+    return { rows, calls };
+  };
 
-  assert.deepEqual(await source.getSnapshot(), []);
-  assert.equal(calls.length, 2);
+  assert.deepEqual(await read(false), { rows: [], calls: 1 });
+  assert.deepEqual(await read(true), { rows: [], calls: 2 });
 });
 
 test('a relay failure fails the snapshot, and a failed response is not parsed', async () => {

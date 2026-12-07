@@ -35,7 +35,7 @@ export function buildEmscQueryUrl({
 }
 
 /** Relay a browser-refused cross-origin read through the app's own upstream. */
-export function buildUpstreamUrl(target) {
+function buildUpstreamUrl(target) {
   return `${UPSTREAM_API_PATH}?url=${encodeURIComponent(target)}`;
 }
 

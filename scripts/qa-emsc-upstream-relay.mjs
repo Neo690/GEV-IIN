@@ -174,7 +174,6 @@ async function runMode(page, mode, state) {
       `PASS ${mode}: direct -> /api/upstream -> SeismicPortal (${result.count} rows)`,
     ),
   );
-  return { mode, count: result.count };
 }
 
 async function main() {
@@ -260,21 +259,13 @@ async function main() {
         });
     });
 
-    const results = [];
     // CORS first: the page can be reused, and each source call is independent.
     mode = 'cors';
-    results.push(await runMode(page, 'cors', state));
+    await runMode(page, 'cors', state);
     mode = '429';
-    results.push(await runMode(page, '429', state));
+    await runMode(page, '429', state);
 
     assert.deepEqual(pageErrors, [], 'no uncaught page errors');
-    console.log(
-      C.green(
-        `PASS EMSC relay integration: ${results
-          .map(({ mode: name, count }) => `${name} ${count} rows`)
-          .join(' · ')}`,
-      ),
-    );
   } finally {
     await browser?.close().catch(() => {});
     await fixture?.server.close().catch(() => {});

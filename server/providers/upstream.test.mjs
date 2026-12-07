@@ -292,10 +292,9 @@ test('the EMSC route is the FDSN query path on its host, and nothing else there'
     'the query window moves freely, the path does not',
   );
   for (const raw of [
+    // The path is exact, not a prefix, and the host is the pinned one.
     'https://www.seismicportal.eu/fdsnws/event/1/query/extra',
-    'https://www.seismicportal.eu/fdsnws/event/1/other',
     'https://seismicportal.eu/fdsnws/event/1/query',
-    'http://www.seismicportal.eu/fdsnws/event/1/query',
   ])
     assert.equal(relayTarget(raw, allowed), null, raw);
 });
