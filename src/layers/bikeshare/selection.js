@@ -147,6 +147,26 @@ export function createSelection({
     }
   }
 
+  /** Keep a selection's highlight and card on its station after a height fix. */
+  function _repositionSelection() {
+    const record = layerState._stationRenderMap.get(layerState._selectedKey);
+    if (!record?.point?.position || !layerState._viewer) return;
+    if (layerState._selectedEntity) {
+      layerState._selectedEntity.position = record.point.position;
+    }
+    const entry = createBikeshareSelectedOverlayEntry(
+      layerState._selectedKey,
+      record,
+    );
+    if (entry) {
+      layerState._overlayHost.setEntries(
+        BIKESHARE_SELECTED_OVERLAY_SOURCE_ID,
+        [entry],
+        BIKESHARE_SELECTED_OVERLAY_SOURCE_OPTIONS,
+      );
+    }
+  }
+
   /**
    * Install a screen-space click handler for station selection/deselection.
    * Also registers a global keydown listener for Escape-to-deselect.
@@ -210,6 +230,7 @@ export function createSelection({
     createBikeshareSelectedOverlayEntry,
     _clearSelection,
     _selectStation,
+    _repositionSelection,
     _installClickHandler,
     _onKeyDown,
   };

@@ -35,6 +35,14 @@ export function createState({ services }) {
 
   layerState._cameraChangedAttached = false;
 
+  /** Timer for retrying station ground heights while terrain loads. */
+
+  layerState._heightRefreshTimer = null;
+
+  /** Number of scheduled height-refresh attempts already spent. */
+
+  layerState._heightRefreshAttempt = 0;
+
   /** Hysteresis flag for altitude-based activation. */
 
   layerState._altitudeGateEnabled = false;

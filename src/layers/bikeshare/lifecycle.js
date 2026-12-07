@@ -36,6 +36,9 @@ export function createLifecycle({
       layerState._cameraChangedAttached = false;
       layerState._altitudeGateEnabled = false;
       layerState._proximityGeneration = 0;
+      clearTimeout(layerState._heightRefreshTimer);
+      layerState._heightRefreshTimer = null;
+      layerState._heightRefreshAttempt = 0;
 
       layerState._activeCityIds = new Set();
       layerState._cityRuntime = new Map();
@@ -75,6 +78,7 @@ export function createLifecycle({
      */
     enable(viewer) {
       layerState._enabled = true;
+      layerState._heightRefreshAttempt = 0;
       layerState._failedCityIds.clear();
       layerState._pointCollection.show = true;
       layerState._overlayHost.setVisible(
@@ -111,6 +115,9 @@ export function createLifecycle({
       layerState._altitudeGateEnabled = false;
       clearTimeout(layerState._cameraDebounceTimer);
       layerState._cameraDebounceTimer = null;
+      clearTimeout(layerState._heightRefreshTimer);
+      layerState._heightRefreshTimer = null;
+      layerState._heightRefreshAttempt = 0;
       parts.selection._clearSelection();
       layerState._overlayHost.setVisible(
         BIKESHARE_SELECTED_OVERLAY_SOURCE_ID,
@@ -145,6 +152,9 @@ export function createLifecycle({
     destroy(viewer) {
       if (layerState._enabled) this.disable(viewer);
       else {
+        clearTimeout(layerState._heightRefreshTimer);
+        layerState._heightRefreshTimer = null;
+        layerState._heightRefreshAttempt = 0;
         parts.selection._clearSelection();
         layerState._overlayHost.setVisible(
           BIKESHARE_SELECTED_OVERLAY_SOURCE_ID,
