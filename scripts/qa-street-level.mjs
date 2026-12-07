@@ -404,7 +404,14 @@ async function main() {
       (await puppeteer.executablePath()),
     defaultViewport: VIEWPORT,
     protocolTimeout: 300_000,
-    args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader'],
+    // The assertions below read English labels; pin the browser locale so the
+    // gate does not depend on the host's system language.
+    args: [
+      '--no-sandbox',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--lang=en-US',
+    ],
   });
   let count = 0;
   const skips = [];
