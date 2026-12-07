@@ -41,12 +41,12 @@ async function hosts(endpoints) {
 
 test('place search follows the Photon setting', async () => {
   assert.ok(
-    (await hosts({})).includes('photon.komoot.io'),
+    (await hosts({})).some((host) => host === 'photon.komoot.io'),
     'default is public Photon',
   );
   const own = await hosts({ photon: 'https://photon.example.test/api/' });
   assert.ok(own.includes('photon.example.test'));
-  assert.ok(!own.includes('photon.komoot.io'));
+  assert.ok(!own.some((host) => host === 'photon.komoot.io'));
   const off = await hosts({ photon: null });
   assert.ok(!off.some((host) => host.includes('photon')), off.join(','));
 });
