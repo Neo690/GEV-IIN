@@ -131,47 +131,53 @@ async function startPreview() {
   };
 }
 
-async function runMode(page, mode, state) {
-  state.direct = [];
-  state.directResponses = [];
-  state.relay = [];
-  state.relayResponses = [];
-  state.requestFailures = [];
+/** The request/response handlers write into one state; each mode starts fresh. */
+const emptyState = () => ({
+  mode: 'cors',
+  direct: [],
+  directResponses: [],
+  relay: [],
+  relayResponses: [],
+  requestFailures: [],
+});
+
+async function runMode(page, state, mode) {
+  Object.assign(state, emptyState(), { mode });
   const result = await page.evaluate(() => window.__runEmscRelay());
   // Give the response event a turn to record the relay status.
   await new Promise((done) => setTimeout(done, 150));
   assert.equal(
     result?.ok,
     true,
-    `${mode}: source failed: ${result?.error || 'no result'}`,
+    `${state.mode}: source failed: ${result?.error || 'no result'}`,
   );
-  assert.equal(state.direct.length, 1, `${mode}: direct request count`);
-  if (mode === 'cors')
+  assert.equal(state.direct.length, 1, `${state.mode}: direct request count`);
+  if (state.mode === 'cors')
     assert.ok(
       state.requestFailures.length >= 1,
-      `${mode}: the direct request was not refused by the browser`,
+      `${state.mode}: the direct request was not refused by the browser`,
     );
-  if (mode === '429')
+  if (state.mode === '429')
     assert.ok(
       state.directResponses.includes(429),
-      `${mode}: direct answer was not the forced 429`,
+      `${state.mode}: direct answer was not the forced 429`,
     );
-  assert.ok(state.relay.length >= 1, `${mode}: relay was not requested`);
+  assert.ok(state.relay.length >= 1, `${state.mode}: relay was not requested`);
   assert.ok(
     state.relayResponses.some(({ status }) => status === 200 || status === 204),
-    `${mode}: relay returned no successful provider response (${state.relayResponses
+    `${state.mode}: relay returned no successful provider response (${state.relayResponses
       .map(({ status }) => status)
       .join(',')})`,
   );
   for (const attempt of state.relay) {
     assert.ok(
       attempt.target?.startsWith(`${FDSN_ORIGIN}${FDSN_PATH}?`),
-      `${mode}: relay target is the FDSN query`,
+      `${state.mode}: relay target is the FDSN query`,
     );
   }
   console.log(
     C.green(
-      `PASS ${mode}: direct -> /api/upstream -> SeismicPortal (${result.count} rows)`,
+      `PASS ${state.mode}: direct -> /api/upstream -> SeismicPortal (${result.count} rows)`,
     ),
   );
 }
@@ -203,19 +209,12 @@ async function main() {
     });
     await page.setRequestInterception(true);
 
-    let mode = 'cors';
-    const state = {
-      direct: [],
-      directResponses: [],
-      relay: [],
-      relayResponses: [],
-      requestFailures: [],
-    };
+    const state = emptyState();
     page.on('request', async (request) => {
       const url = request.url();
       if (isDirect(url)) {
         state.direct.push(url);
-        if (mode === 'cors') {
+        if (state.mode === 'cors') {
           // A 200 without CORS is a real browser CORS refusal; the source
           // must catch the TypeError and take its relay branch.
           await request.respond({
@@ -260,10 +259,8 @@ async function main() {
     });
 
     // CORS first: the page can be reused, and each source call is independent.
-    mode = 'cors';
-    await runMode(page, 'cors', state);
-    mode = '429';
-    await runMode(page, '429', state);
+    await runMode(page, state, 'cors');
+    await runMode(page, state, '429');
 
     assert.deepEqual(pageErrors, [], 'no uncaught page errors');
   } finally {
