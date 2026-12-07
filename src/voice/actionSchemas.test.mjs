@@ -39,7 +39,7 @@ test('the realtime prompt routes building questions to spatial_selection', () =>
     .split('\n')
     .find((line) => line.startsWith('SPATIAL:'));
   assert.ok(rule);
-  assert.match(rule, /spatial_selection/);
+  assert.match(rule, /spatial_selection first/);
   assert.match(rule, /this\/these building\(s\)/);
   assert.match(rule, /drawn area/);
   assert.match(rule, /color_by_use/);

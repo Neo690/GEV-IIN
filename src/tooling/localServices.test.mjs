@@ -1543,4 +1543,5 @@ test('the voice instructions send vessels, however heard, to the ships layer', (
   const text = realtimeInstructions();
   assert.match(text, /"vessels" is easily heard as "visuals"/);
   assert.match(text, /set_layer_visibility\{layerId:"ais-live-vessels"\}/);
+  assert.match(text, /Call set_visual_style only for a named style/);
 });

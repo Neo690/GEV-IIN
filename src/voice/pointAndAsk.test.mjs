@@ -351,10 +351,14 @@ test('deixis prompt lint: one short rule, and every sentinel it names exists in 
   // localized layer) brought it to 52,514. The Russian, zh-CN and Arabic
   // leading names per localized layer brought it to 52,642. Camera advisories
   // and the merged upstream layer set (GhostMaps, and the local layers it
-  // carries) brought it to 54,102. The ceiling follows with headroom; a new
-  // tool or rule has to fit under it.
+  // carries) brought it to 54,102. The spatial routing rule brought it to
+  // 54,336. Removing prose repeated by the tool descriptions and the general
+  // confirmation/counting rules brought it to 53,491 (1,009 characters of
+  // headroom). The ceiling stays at 54,500, and the margin is pinned so a new
+  // tool or rule cannot quietly consume the headroom.
   const size = instructions.length + JSON.stringify(GEV_REALTIME_TOOLS).length;
   assert.ok(size <= 54500, `prompt size ${size}`);
+  assert.ok(54500 - size >= 1000, `prompt margin ${54500 - size}`);
 });
 
 test('after-tool speech allows returned items to answer requested lists and rankings', () => {
