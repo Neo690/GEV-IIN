@@ -70,7 +70,7 @@ import { chromeExecutablePath } from './qa-chrome.mjs';
 // existing import of the runner keeps working.
 import { KEYED_LAYERS, KEYLESS_LAYERS } from './live-layer-manifests.mjs';
 
-export { KEYED_LAYERS, KEYLESS_LAYERS };
+export { KEYED_LAYERS, KEYLESS_LAYERS, enableLayer };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
@@ -412,6 +412,14 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
         Number(entry.timeoutMs) <= 0)
     ) {
       errors.push(`${label}: timeoutMs must be a positive finite number`);
+    }
+    if (
+      entry.params !== undefined &&
+      (!entry.params ||
+        typeof entry.params !== 'object' ||
+        Array.isArray(entry.params))
+    ) {
+      errors.push(`${label}: params must be an object`);
     }
     if (entry.retry !== undefined) {
       const retry = entry.retry;
@@ -1140,10 +1148,15 @@ async function focusLayerView(page, layer) {
 
 async function enableLayer(page, layer, timeoutMs) {
   return page.evaluate(
-    async ({ layerId, timeout }) => {
+    async ({ layerId, timeout, params }) => {
       const manager = window.__godsEyeView?.dataManager;
       if (!manager?.layers?.has(layerId)) return { missing: true };
       try {
+        if (
+          params &&
+          manager.setLayerParams(layerId, params, { origin: 'qa' }) === false
+        )
+          return { error: `could not apply canary params for ${layerId}` };
         let timedOut = false;
         const result = await Promise.race([
           manager.setEnabled(layerId, true, { origin: 'user' }),
@@ -1159,7 +1172,7 @@ async function enableLayer(page, layer, timeoutMs) {
         return { error: String(error?.message || error) };
       }
     },
-    { layerId: layer.id, timeout: timeoutMs },
+    { layerId: layer.id, timeout: timeoutMs, params: layer.params || null },
   );
 }
 

@@ -20,6 +20,7 @@ import {
   classifyLayerOutcome,
   confirmDirectProviderOutage,
   directProviderProbeVerdict,
+  enableLayer,
   isCredentialFailure,
   runLayerWithRetry,
   shouldRetryTimedOutVerdict,
@@ -40,6 +41,18 @@ const keyedEnvById = new Map(
 );
 
 const layer = (id) => KEYLESS_LAYERS.find((entry) => entry.id === id);
+const fakePage = (manager) => ({
+  evaluate: async (fn, arg) => {
+    const previous = globalThis.window;
+    globalThis.window = { __godsEyeView: { dataManager: manager } };
+    try {
+      return await fn(arg);
+    } finally {
+      if (previous === undefined) delete globalThis.window;
+      else globalThis.window = previous;
+    }
+  },
+});
 const snapshot = (overrides = {}) => ({
   exists: true,
   enabled: true,
@@ -708,6 +721,23 @@ test('the manifest rejects retry budgets outside the supported bounds', () => {
   assert.equal(validateKeylessManifest(broken).ok, false);
 });
 
+test('the manifest rejects non-object canary params', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  const target = broken.find((entry) => entry.id === 'flights');
+
+  for (const params of [[], null]) {
+    target.params = params;
+    const validation = validateKeylessManifest(broken);
+    assert.equal(validation.ok, false);
+    assert.ok(
+      validation.errors.some((error) =>
+        error.includes('flights: params must be an object'),
+      ),
+      validation.errors.join('\n'),
+    );
+  }
+});
+
 test('a live source with rows is a PASS', () => {
   const result = classify('earthquakes', snapshot({ stats: { count: 53 } }));
   assert.equal(result.status, 'PASS');
@@ -781,6 +811,58 @@ test('retry duration follows the timeout-bounded wait, not teardown', async () =
   assert.equal(run.verdict.status, 'PASS');
   assert.equal(run.durationMs, 46_000);
   assert.ok(Number.isFinite(run.totalDurationMs));
+});
+
+test('the flights canary disables 3D models for the live-data gate', () => {
+  assert.deepEqual(layer('flights').params, { models3d: false });
+});
+
+test('the flights canary gets a larger activation budget', () => {
+  assert.equal(layer('flights').timeoutMs, 60_000);
+});
+
+test('the flights canary applies its params before enabling the layer', async () => {
+  const calls = [];
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams(id, params, options) {
+      calls.push({ kind: 'params', id, params, options });
+      return true;
+    },
+    setEnabled(id, enabled, options) {
+      calls.push({ kind: 'enabled', id, enabled, options });
+      return Promise.resolve(true);
+    },
+  };
+  const page = fakePage(manager);
+
+  const result = await enableLayer(page, layer('flights'), 50);
+
+  assert.equal(result.error, undefined);
+  assert.deepEqual(
+    calls.map(({ kind }) => kind),
+    ['params', 'enabled'],
+  );
+  assert.deepEqual(calls[0].params, { models3d: false });
+  assert.equal(calls[0].options.origin, 'qa');
+  assert.equal(calls[1].enabled, true);
+});
+
+test('a rejected canary param fails closed before enabling', async () => {
+  let enabledCalls = 0;
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams: () => false,
+    setEnabled() {
+      enabledCalls += 1;
+      return Promise.resolve(true);
+    },
+  };
+
+  const result = await enableLayer(fakePage(manager), layer('flights'), 50);
+
+  assert.match(result.error, /could not apply canary params/);
+  assert.equal(enabledCalls, 0);
 });
 
 test('a first-pass layer reports one attempt, not its retry budget', async () => {

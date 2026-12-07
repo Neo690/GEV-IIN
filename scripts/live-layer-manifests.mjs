@@ -206,6 +206,17 @@ export const KEYLESS_LAYERS = [
     id: 'flights',
     provider: 'OpenSky / adsb.lol',
     expect: { min: 1 },
+    // Activation awaits the layer's first update, and the proxy's bounded
+    // worst case is an OAuth token (10 s) + two OpenSky attempts (2 × 10 s) +
+    // the adsb.lol regional fallback (10 s). The 45 s default leaves almost no
+    // margin for a transient slow upstream, so give this layer alone a larger
+    // budget while keeping a persistent failure inside the canary's run time.
+    timeoutMs: 60_000,
+    // This gate proves the live feed, not headless rendering. The default 3D
+    // fleet makes SwiftShader spend tens of seconds loading models and stalls
+    // the layer's disable path, which is unrelated to upstream health. 3D
+    // rendering is intentionally not covered by this gate.
+    params: Object.freeze({ models3d: false }),
   },
   {
     id: 'military',
