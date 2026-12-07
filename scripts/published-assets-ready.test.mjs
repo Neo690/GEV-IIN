@@ -71,6 +71,25 @@ test('every active publisher run is eligible, across branches and attempts', () 
   );
 });
 
+test('a newer completed attempt does not hide an older active one', () => {
+  const runs = [
+    run('Windows installer', {
+      id: 1,
+      status: 'in_progress',
+      run_started_at: '2026-12-07T00:00:00Z',
+    }),
+    run('Windows installer', {
+      id: 2,
+      status: 'completed',
+      run_started_at: '2026-12-07T00:01:00Z',
+    }),
+  ];
+  assert.deepEqual(
+    activePublisherRuns(runs).map((entry) => entry.id),
+    [1],
+  );
+});
+
 test('a duplicate run id is only reported once', () => {
   const runs = [
     run('Windows installer', { id: 1, status: 'queued' }),
@@ -192,6 +211,41 @@ test('a secondary rate-limit 403 defers instead of failing red', async () => {
     }),
     (error) => error instanceof PreflightUnavailable,
   );
+});
+
+test('a 429 defers instead of failing red', async () => {
+  await assert.rejects(
+    listWorkflowRuns({
+      repo: 'o/r',
+      token: 'test-token',
+      status: 'queued',
+      fetchImpl: async () =>
+        new Response('{}', {
+          status: 429,
+          headers: { 'retry-after': '60' },
+        }),
+      sleep: async () => {},
+    }),
+    (error) => error instanceof PreflightUnavailable,
+  );
+});
+
+test('a network error defers after bounded retries', async () => {
+  let calls = 0;
+  await assert.rejects(
+    listWorkflowRuns({
+      repo: 'o/r',
+      token: 'test-token',
+      status: 'queued',
+      fetchImpl: async () => {
+        calls += 1;
+        throw new Error('ECONNRESET');
+      },
+      sleep: async () => {},
+    }),
+    (error) => error instanceof PreflightUnavailable,
+  );
+  assert.equal(calls, 3);
 });
 
 test('listWorkflowRuns follows pages until the last one', async () => {

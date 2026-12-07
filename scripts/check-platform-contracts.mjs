@@ -830,6 +830,10 @@ export function evaluatePlatformContracts(files) {
 
   const gateWorkflow = textOf(files, '.github/workflows/published-assets.yml');
   const readiness = textOf(files, 'scripts/published-assets-ready.mjs');
+  const readinessStep = workflowStep(
+    gateWorkflow,
+    'Wait for the other publishers',
+  );
   const verifyStep = workflowStep(gateWorkflow, 'Verify the published assets');
   const provenance = textOf(files, 'scripts/release-provenance.mjs');
   const provenanceWorkflows = Object.values(RELEASE_CHANNELS).map(
@@ -866,7 +870,10 @@ export function evaluatePlatformContracts(files) {
         gateWorkflow.includes("'iOS app'") &&
         gateWorkflow.includes('cron:') &&
         gateWorkflow.includes('actions: read') &&
-        gateWorkflow.includes('node scripts/published-assets-ready.mjs') &&
+        readinessStep.includes('id: readiness') &&
+        readinessStep.includes('node scripts/published-assets-ready.mjs') &&
+        gateWorkflow.indexOf('name: Wait for the other publishers') <
+          gateWorkflow.indexOf('name: Verify the published assets') &&
         Object.entries(PUBLISHER_WORKFLOW_FILES).every(([name, file]) =>
           textOf(files, file).startsWith(`name: ${name}\n`),
         ) &&
