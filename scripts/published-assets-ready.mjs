@@ -35,13 +35,38 @@ export const PUBLISHER_WORKFLOWS = Object.freeze([
 
 /** Bounded wait; a later publisher completion starts a fresh gate after this. */
 export const DEFAULT_WAIT_MS = 15 * 60_000;
-export const DEFAULT_POLL_MS = 10_000;
+// Five status queries per poll; a longer interval keeps the token well inside
+// the repository's 1,000-request hourly budget even with retries.
+export const DEFAULT_POLL_MS = 30_000;
 /** A second clean read catches a run created just after the first one. */
 export const DEFAULT_SETTLE_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const API_VERSION = '2022-11-28';
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
+const MAX_RETRIES = 2;
+const RETRY_BASE_MS = 1_000;
+
+/** A transient GitHub failure: defer instead of turning the gate red. */
+export class PreflightUnavailable extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'PreflightUnavailable';
+  }
+}
+
+function isRateLimitResponse(response) {
+  return (
+    response.status === 429 ||
+    (response.status === 403 &&
+      (response.headers?.get?.('x-ratelimit-remaining') === '0' ||
+        response.headers?.has?.('retry-after')))
+  );
+}
+
+function isRetryableResponse(response) {
+  return response.status >= 500 || isRateLimitResponse(response);
+}
 
 /** Every state the Actions API can use for a run that has not completed. */
 export const ACTIVE_RUN_STATUSES = Object.freeze([
@@ -117,23 +142,47 @@ export async function listWorkflowRuns({
   perPage = PER_PAGE,
   fetchImpl = globalThis.fetch,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
   const runs = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const response = await fetchImpl(
-      workflowRunsUrl({ repo, status, page, perPage }),
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': API_VERSION,
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(
-        `GitHub Actions API answered HTTP ${response.status} while reading ${status || 'active'} runs`,
+    let response;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+      try {
+        response = await fetchImpl(
+          workflowRunsUrl({ repo, status, page, perPage }),
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github+json',
+              'X-GitHub-Api-Version': API_VERSION,
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+      } catch (error) {
+        if (attempt < MAX_RETRIES) {
+          await sleep(RETRY_BASE_MS * 2 ** attempt);
+          continue;
+        }
+        throw new PreflightUnavailable(
+          `GitHub Actions API request failed while reading ${status || 'active'} runs: ${error.message}`,
+        );
+      }
+      if (response.ok) break;
+      const detail = `GitHub Actions API answered HTTP ${response.status} while reading ${status || 'active'} runs`;
+      if (isRetryableResponse(response)) {
+        if (attempt < MAX_RETRIES) {
+          await sleep(RETRY_BASE_MS * 2 ** attempt);
+          continue;
+        }
+        throw new PreflightUnavailable(detail);
+      }
+      throw new Error(detail);
+    }
+    if (!response?.ok) {
+      throw new PreflightUnavailable(
+        `GitHub Actions API did not answer while reading ${status || 'active'} runs`,
       );
     }
     const payload = await response.json();
@@ -157,6 +206,7 @@ export async function listActivePublisherRuns({
   token,
   fetchImpl = globalThis.fetch,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  sleep,
 } = {}) {
   const pages = await Promise.all(
     ACTIVE_RUN_STATUSES.map((status) =>
@@ -166,6 +216,7 @@ export async function listActivePublisherRuns({
         status,
         fetchImpl,
         timeoutMs,
+        sleep,
       }),
     ),
   );
@@ -223,7 +274,10 @@ function writeSummary(lines, env = process.env) {
   }
 }
 
-async function main(env = process.env) {
+export async function main(
+  env = process.env,
+  { fetchImpl = globalThis.fetch, waitMs, pollMs, settleMs, now, sleep } = {},
+) {
   const eventPath = env.GITHUB_EVENT_PATH;
   if (!eventPath) throw new Error('GITHUB_EVENT_PATH is not set');
   const repo = env.GITHUB_REPOSITORY;
@@ -233,23 +287,52 @@ async function main(env = process.env) {
 
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
   const scope = scopeFromEvent(event, env);
-  const result = await waitForPublishers({
-    fetchRuns: () =>
-      listActivePublisherRuns({
-        repo,
-        token,
-      }),
-  });
+  let result;
+  try {
+    result = await waitForPublishers({
+      fetchRuns: () =>
+        listActivePublisherRuns({
+          repo,
+          token,
+          fetchImpl,
+          sleep,
+        }),
+      waitMs,
+      pollMs,
+      settleMs,
+      now,
+      sleep,
+    });
+  } catch (error) {
+    if (!(error instanceof PreflightUnavailable)) throw error;
+    console.log(
+      `::notice::Published assets gate deferred: GitHub Actions API unavailable (${error.message}). The next publisher completion or scheduled run will verify the releases.`,
+    );
+    writeSummary(
+      [
+        `### Published assets gate deferred`,
+        '',
+        'The GitHub Actions API is unavailable, so the gate did not verify a half-published release.',
+        '',
+        `- ${error.message}`,
+        '',
+        'The next publisher completion or scheduled run will run the gate again.',
+      ],
+      env,
+    );
+    writeOutput('ready', 'false', env);
+    return 0;
+  }
 
   if (result.ready) {
     console.log(
-      `Published assets gate: publisher workflows settled (${scope})`,
+      `Published assets gate: publisher workflows settled release-wide (triggered by ${scope})`,
     );
     writeSummary(
       [
         `### Published assets gate`,
         '',
-        `All publisher workflows are settled for ${scope}; verifying the releases.`,
+        `All publisher workflows across the repository are settled (triggered by ${scope}); verifying the releases.`,
       ],
       env,
     );

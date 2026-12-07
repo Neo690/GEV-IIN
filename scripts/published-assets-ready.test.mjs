@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
   ACTIVE_RUN_STATUSES,
+  PreflightUnavailable,
   activePublisherRuns,
   listActivePublisherRuns,
   listWorkflowRuns,
+  main,
   scopeFromEvent,
   waitForPublishers,
   workflowRunsUrl,
@@ -112,15 +117,80 @@ test('the API query pages through active runs', () => {
   );
 });
 
-test('an API failure is surfaced instead of looking settled', async () => {
+test('a transient API failure defers instead of looking settled', async () => {
   await assert.rejects(
     listWorkflowRuns({
       repo: 'o/r',
       token: 'test-token',
       status: 'queued',
       fetchImpl: async () => new Response('{}', { status: 502 }),
+      sleep: async () => {},
     }),
-    /HTTP 502/,
+    (error) =>
+      error instanceof PreflightUnavailable && /HTTP 502/.test(error.message),
+  );
+});
+
+test('a transient API failure is retried before it is surfaced', async () => {
+  let calls = 0;
+  const sleeps = [];
+  const runs = await listWorkflowRuns({
+    repo: 'o/r',
+    token: 'test-token',
+    status: 'queued',
+    fetchImpl: async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('{}', { status: 502 })
+        : new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+    },
+    sleep: async (ms) => sleeps.push(ms),
+  });
+  assert.deepEqual(runs, []);
+  assert.equal(calls, 2);
+  assert.deepEqual(sleeps, [1_000]);
+});
+
+test('a client error is still a real failure, not a deferral', async () => {
+  await assert.rejects(
+    listWorkflowRuns({
+      repo: 'o/r',
+      token: 'test-token',
+      status: 'queued',
+      fetchImpl: async () => new Response('{}', { status: 400 }),
+    }),
+    (error) =>
+      error instanceof Error && !(error instanceof PreflightUnavailable),
+  );
+});
+
+test('a permission 403 is not hidden as a rate-limit deferral', async () => {
+  await assert.rejects(
+    listWorkflowRuns({
+      repo: 'o/r',
+      token: 'test-token',
+      status: 'queued',
+      fetchImpl: async () => new Response('{}', { status: 403 }),
+    }),
+    (error) =>
+      error instanceof Error && !(error instanceof PreflightUnavailable),
+  );
+});
+
+test('a secondary rate-limit 403 defers instead of failing red', async () => {
+  await assert.rejects(
+    listWorkflowRuns({
+      repo: 'o/r',
+      token: 'test-token',
+      status: 'queued',
+      fetchImpl: async () =>
+        new Response('{}', {
+          status: 403,
+          headers: { 'retry-after': '60' },
+        }),
+      sleep: async () => {},
+    }),
+    (error) => error instanceof PreflightUnavailable,
   );
 });
 
@@ -255,4 +325,78 @@ test('a clean read is rechecked after a short settle before verifying', async ()
   });
   assert.equal(result.ready, true);
   assert.deepEqual(sleeps, [50, 100, 50]);
+});
+
+function gateEnvironment(directory) {
+  const eventPath = path.join(directory, 'event.json');
+  writeFileSync(
+    eventPath,
+    JSON.stringify({
+      repository: { default_branch: 'main' },
+      workflow_run: { head_sha: SHA, head_branch: 'main', event: 'push' },
+    }),
+  );
+  return {
+    GITHUB_EVENT_PATH: eventPath,
+    GITHUB_REPOSITORY: 'o/r',
+    GH_TOKEN: 'test-token',
+    GITHUB_OUTPUT: path.join(directory, 'output.txt'),
+    GITHUB_STEP_SUMMARY: path.join(directory, 'summary.md'),
+  };
+}
+
+test('main defers while a publisher is active', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gate-main-active-'));
+  try {
+    const env = gateEnvironment(directory);
+    const code = await main(env, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            workflow_runs: [
+              run('Windows installer', { id: 1, status: 'in_progress' }),
+            ],
+          }),
+          { status: 200 },
+        ),
+      waitMs: 0,
+      pollMs: 0,
+      settleMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(code, 0);
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /ready=false/);
+    assert.match(
+      readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+      /did not verify a half-published release/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('main defers when the Actions API is unavailable', async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'gate-main-api-'));
+  try {
+    const env = gateEnvironment(directory);
+    const code = await main(env, {
+      fetchImpl: async () =>
+        new Response('{}', {
+          status: 403,
+          headers: { 'x-ratelimit-remaining': '0' },
+        }),
+      waitMs: 0,
+      pollMs: 0,
+      settleMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(code, 0);
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /ready=false/);
+    assert.match(
+      readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+      /GitHub Actions API is unavailable/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
