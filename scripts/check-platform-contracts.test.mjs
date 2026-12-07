@@ -363,6 +363,33 @@ test('a gate that stops waiting for the other publishers is caught', () => {
   assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
 });
 
+test('a gate that can read runs without the actions permission is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    '  actions: read',
+    '',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a gate that verifies before the readiness check is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    "      - name: Verify the published assets\n        if: steps.readiness.outputs.ready == 'true'\n",
+    '      - name: Verify the published assets\n',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a publisher renamed away from the readiness list is caught', () => {
+  const files = mutate(
+    '.github/workflows/android-apk.yml',
+    'name: Android APK',
+    'name: Android package',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
 test('a payload that stops rejecting credential files is caught', () => {
   const files = mutate(
     'desktop/prepare-payload.mjs',

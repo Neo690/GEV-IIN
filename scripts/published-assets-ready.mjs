@@ -2,18 +2,21 @@
 /**
  * Readiness preflight for the published-assets gate.
  *
- * `published-assets.yml` runs when any of the three publishers completes. That
- * event says nothing about the other two: a fast Windows build can finish while
- * the APK or IPA is still uploading, and verifying the rolling releases at that
- * moment reports a half-written release as a failure.
+ * `published-assets.yml` runs when any publisher completes. That event says
+ * nothing about the other two: a fast Windows build can finish while the APK or
+ * IPA is still uploading, and verifying the rolling releases at that moment
+ * reports a half-written release as a failure.
  *
- * This script asks the Actions API for the publisher runs belonging to the same
- * commit. It waits while one is still queued or in progress. If they outlast
- * the bounded wait, it sets `ready=false` instead of failing; the completion of
- * the last publisher runs the gate again and performs the real verification.
+ * The three publishers write the same rolling tags from more than one branch.
+ * The release is therefore global: a gate on one branch must not verify while
+ * a publisher on another branch is still uploading. This script asks the
+ * Actions API for every active run of the three publisher workflows, regardless
+ * of branch, commit or trigger, and waits while any of them is still active.
  *
- * A scheduled or manually dispatched gate has no head SHA, so it looks for
- * active publisher runs on the default branch and defers the same way.
+ * If they outlast the bounded wait, it sets `ready=false` instead of failing;
+ * the completion of the last publisher runs the gate again and performs the
+ * real verification. Once no active run is visible, it rechecks after a short
+ * settle interval so a run that is being created cannot slip through.
  *
  * Usage (the workflow supplies the environment):
  *   GH_TOKEN=... GITHUB_REPOSITORY=owner/name GITHUB_EVENT_PATH=... \
@@ -33,81 +36,54 @@ export const PUBLISHER_WORKFLOWS = Object.freeze([
 /** Bounded wait; a later publisher completion starts a fresh gate after this. */
 export const DEFAULT_WAIT_MS = 15 * 60_000;
 export const DEFAULT_POLL_MS = 10_000;
+/** A second clean read catches a run created just after the first one. */
+export const DEFAULT_SETTLE_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const API_VERSION = '2022-11-28';
+const PER_PAGE = 100;
+const MAX_PAGES = 10;
 
-function runTimestamp(run) {
-  const value = Date.parse(run?.run_started_at || run?.created_at || '');
-  return Number.isFinite(value) ? value : 0;
-}
-
-function newerRun(a, b) {
-  const at = runTimestamp(a);
-  const bt = runTimestamp(b);
-  if (at !== bt) return at > bt;
-  return Number(a?.id ?? 0) > Number(b?.id ?? 0);
-}
+/** Every state the Actions API can use for a run that has not completed. */
+export const ACTIVE_RUN_STATUSES = Object.freeze([
+  'queued',
+  'in_progress',
+  'waiting',
+  'requested',
+  'pending',
+]);
 
 /**
- * The commit or branch whose publisher runs this gate has to watch.
- *
- * A `workflow_run` event carries the publishing commit. A schedule or manual
- * gate has no parent run, so it watches the default branch for active
- * publishers.
+ * The scope named in the notice and summary. The readiness decision is global;
+ * this only tells a reader which commit or branch triggered this gate.
  */
-export function targetFromEvent(event = {}, env = {}) {
+export function scopeFromEvent(event = {}, env = {}) {
   const run = event?.workflow_run;
-  if (run?.head_sha) {
-    return {
-      mode: 'sha',
-      headSha: String(run.head_sha),
-      headBranch: String(run.head_branch || ''),
-      event: String(run.event || ''),
-    };
-  }
-  return {
-    mode: 'branch',
-    headBranch:
-      event?.repository?.default_branch || env.GITHUB_REF_NAME || 'main',
-  };
+  if (run?.head_sha) return `commit ${String(run.head_sha)}`;
+  return String(
+    event?.repository?.default_branch || env.GITHUB_REF_NAME || 'main',
+  );
 }
 
 /**
- * The latest run of each publisher for the target commit or branch.
+ * Every non-completed run of a publisher workflow.
  *
- * Old runs and pull-request runs are ignored: a push can leave several runs for
- * one SHA (reruns, an earlier failed attempt), and only the newest one can
- * still be publishing. A publisher that was filtered out by its path rules has
- * no run at all and is simply absent.
+ * A publisher run is release-capable even when a newer run of the same
+ * workflow exists, so the set must not be collapsed to the latest run per
+ * workflow. Pull-request builds write no release and are ignored.
  */
-export function selectPublisherRuns(runs = [], target = {}) {
+export function activePublisherRuns(runs = []) {
   const names = new Set(PUBLISHER_WORKFLOWS);
-  const byName = new Map();
-  const sha = target.mode === 'sha' ? target.headSha : '';
-  const branch = target.headBranch || '';
-  const event = target.mode === 'sha' ? target.event : '';
-
-  for (const run of Array.isArray(runs) ? runs : []) {
-    if (!run || !names.has(run.name) || run.event === 'pull_request') continue;
-    if (sha) {
-      if (run.head_sha !== sha) continue;
-      if (branch && run.head_branch !== branch) continue;
-      if (event && run.event !== event) continue;
-    } else if (run.head_branch !== branch) {
-      continue;
+  const seen = new Set();
+  return (Array.isArray(runs) ? runs : []).filter((run) => {
+    if (!run || !names.has(run.name)) return false;
+    if (String(run.event || '').startsWith('pull_request')) return false;
+    if (run.status === 'completed') return false;
+    if (run.id !== undefined && run.id !== null) {
+      if (seen.has(run.id)) return false;
+      seen.add(run.id);
     }
-    const current = byName.get(run.name);
-    if (!current || newerRun(run, current)) byName.set(run.name, run);
-  }
-
-  return PUBLISHER_WORKFLOWS.map((name) => byName.get(name)).filter(Boolean);
-}
-
-/** Publisher runs that have not reached `completed` yet. */
-export function activePublisherRuns(runs = [], target = {}) {
-  return selectPublisherRuns(runs, target).filter(
-    (run) => run.status !== 'completed',
-  );
+    return true;
+  });
 }
 
 /** Human-readable detail for the step summary and the notice. */
@@ -117,31 +93,35 @@ export function describeRun(run) {
   return `${run.name}: ${status}${url}`;
 }
 
-/** The Actions API URL for the target's publisher runs. */
+/** The Actions API URL for one page of active runs. */
 export function workflowRunsUrl({
   repo,
-  target,
-  perPage = 100,
   status = '',
+  page = 1,
+  perPage = PER_PAGE,
 } = {}) {
   const query = new URLSearchParams({ per_page: String(perPage) });
-  if (target?.mode === 'sha') query.set('head_sha', target.headSha);
-  else query.set('branch', target?.headBranch || 'main');
   if (status) query.set('status', status);
+  query.set('page', String(page));
   return `https://api.github.com/repos/${repo}/actions/runs?${query}`;
 }
 
-/** Read the publisher runs for the target, without following pagination. */
+/**
+ * Read every page of active runs for one status. A publisher can be pushed off
+ * the first page by unrelated workflows, so a single page is not enough.
+ */
 export async function listWorkflowRuns({
   repo,
-  target,
   token,
+  status,
+  perPage = PER_PAGE,
   fetchImpl = globalThis.fetch,
   timeoutMs = REQUEST_TIMEOUT_MS,
 } = {}) {
-  const readPage = async (status = '') => {
+  const runs = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
     const response = await fetchImpl(
-      workflowRunsUrl({ repo, target, status }),
+      workflowRunsUrl({ repo, status, page, perPage }),
       {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -152,43 +132,59 @@ export async function listWorkflowRuns({
       },
     );
     if (!response.ok) {
-      const subject =
-        target?.mode === 'sha'
-          ? `commit ${target.headSha}`
-          : `branch ${target?.headBranch}`;
       throw new Error(
-        `GitHub Actions API answered HTTP ${response.status} while reading ${subject}`,
+        `GitHub Actions API answered HTTP ${response.status} while reading ${status || 'active'} runs`,
       );
     }
     const payload = await response.json();
-    return Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
-  };
-
-  // A branch can have hundreds of runs. Asking for all of them and filtering
-  // client-side would miss a publisher pushed out of the first page, so ask the
-  // API for only the two active statuses. A commit has at most a handful of
-  // runs, so its exact-SHA page is bounded already.
-  if (target?.mode === 'branch') {
-    const pages = await Promise.all(
-      ['queued', 'in_progress'].map((status) => readPage(status)),
-    );
-    return pages.flat();
+    const pageRuns = Array.isArray(payload?.workflow_runs)
+      ? payload.workflow_runs
+      : [];
+    runs.push(...pageRuns);
+    if (pageRuns.length < perPage) return runs;
   }
-  return readPage();
+  throw new Error(
+    `GitHub Actions API returned more than ${MAX_PAGES} pages of ${status || 'active'} runs`,
+  );
 }
 
 /**
- * Poll until no publisher for the target is still active.
+ * Every active publisher run in the repository, across all branches and
+ * commits. All of them can write the shared rolling tags.
+ */
+export async function listActivePublisherRuns({
+  repo,
+  token,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+} = {}) {
+  const pages = await Promise.all(
+    ACTIVE_RUN_STATUSES.map((status) =>
+      listWorkflowRuns({
+        repo,
+        token,
+        status,
+        fetchImpl,
+        timeoutMs,
+      }),
+    ),
+  );
+  return activePublisherRuns(pages.flat());
+}
+
+/**
+ * Poll until no publisher is active anywhere in the repository.
  *
  * `fetchRuns`, `now` and `sleep` are injectable so the race is covered without
  * a network or real timers. A timeout is a successful deferral, not a failure:
- * the next publisher completion will run the gate again.
+ * the next publisher completion will run the gate again. Two consecutive clean
+ * reads are required so a run created between polls is not missed.
  */
 export async function waitForPublishers({
   fetchRuns,
-  target,
   waitMs = DEFAULT_WAIT_MS,
   pollMs = DEFAULT_POLL_MS,
+  settleMs = DEFAULT_SETTLE_MS,
   now = Date.now,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 } = {}) {
@@ -196,10 +192,18 @@ export async function waitForPublishers({
     throw new TypeError('waitForPublishers needs a fetchRuns function');
   }
   const deadline = now() + Math.max(0, Number(waitMs) || 0);
+  let sawCleanRead = false;
+
   for (;;) {
     const runs = await fetchRuns();
-    const active = activePublisherRuns(runs, target);
-    if (!active.length) return { ready: true, active: [], runs };
+    const active = activePublisherRuns(runs);
+    if (!active.length) {
+      if (!settleMs || sawCleanRead) return { ready: true, active: [], runs };
+      sawCleanRead = true;
+      await sleep(Math.max(0, settleMs));
+      continue;
+    }
+    sawCleanRead = false;
     if (now() >= deadline) return { ready: false, active, runs };
     await sleep(Math.max(0, Math.min(pollMs, deadline - now())));
   }
@@ -228,23 +232,24 @@ async function main(env = process.env) {
   if (!token) throw new Error('GH_TOKEN or GITHUB_TOKEN is required');
 
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
-  const target = targetFromEvent(event, env);
+  const scope = scopeFromEvent(event, env);
   const result = await waitForPublishers({
-    target,
-    fetchRuns: () => listWorkflowRuns({ repo, target, token }),
+    fetchRuns: () =>
+      listActivePublisherRuns({
+        repo,
+        token,
+      }),
   });
 
   if (result.ready) {
-    const scope =
-      target.mode === 'sha' ? `commit ${target.headSha}` : target.headBranch;
     console.log(
-      `Published assets gate: publisher workflows settled for ${scope}`,
+      `Published assets gate: publisher workflows settled (${scope})`,
     );
     writeSummary(
       [
         `### Published assets gate`,
         '',
-        `All publisher workflows for ${scope} have finished; verifying the releases.`,
+        `All publisher workflows are settled for ${scope}; verifying the releases.`,
       ],
       env,
     );

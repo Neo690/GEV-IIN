@@ -70,6 +70,13 @@ export const RELEASE_PROVENANCE = Object.freeze({
   sbom: 'sbom.cdx.json',
 });
 
+/** The workflow names the readiness preflight must watch. */
+export const PUBLISHER_WORKFLOW_FILES = Object.freeze({
+  'Windows installer': '.github/workflows/windows-installer.yml',
+  'Android APK': '.github/workflows/android-apk.yml',
+  'iOS app': '.github/workflows/ios-app.yml',
+});
+
 /**
  * Routes one shell answers and the other deliberately does not.
  *
@@ -129,6 +136,15 @@ function check(id, ok, detail) {
 
 function textOf(files, file) {
   return String(files[file] ?? '');
+}
+
+/** One named step from a workflow file, including its following lines. */
+function workflowStep(workflow, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    `- name: ${escaped}\\n[\\s\\S]*?(?=\\n      - name: |\\n      # |$)`,
+  );
+  return workflow.match(pattern)?.[0] || '';
 }
 
 function has(files, file, pattern) {
@@ -814,6 +830,7 @@ export function evaluatePlatformContracts(files) {
 
   const gateWorkflow = textOf(files, '.github/workflows/published-assets.yml');
   const readiness = textOf(files, 'scripts/published-assets-ready.mjs');
+  const verifyStep = workflowStep(gateWorkflow, 'Verify the published assets');
   const provenance = textOf(files, 'scripts/release-provenance.mjs');
   const provenanceWorkflows = Object.values(RELEASE_CHANNELS).map(
     (channel) => channel.workflow,
@@ -850,10 +867,13 @@ export function evaluatePlatformContracts(files) {
         gateWorkflow.includes('cron:') &&
         gateWorkflow.includes('actions: read') &&
         gateWorkflow.includes('node scripts/published-assets-ready.mjs') &&
-        gateWorkflow.includes("steps.readiness.outputs.ready == 'true'") &&
-        ['Windows installer', 'Android APK', 'iOS app'].every((name) =>
+        Object.entries(PUBLISHER_WORKFLOW_FILES).every(([name, file]) =>
+          textOf(files, file).startsWith(`name: ${name}\n`),
+        ) &&
+        Object.keys(PUBLISHER_WORKFLOW_FILES).every((name) =>
           readiness.includes(`'${name}'`),
         ) &&
+        verifyStep.includes("if: steps.readiness.outputs.ready == 'true'") &&
         gateWorkflow.includes('node scripts/verify-published-assets.mjs') &&
         gateWorkflow.includes('--repo') &&
         gateWorkflow.includes('--json published-assets.json') &&

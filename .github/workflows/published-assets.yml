@@ -27,8 +27,9 @@ name: Published assets gate
 # checks the released artifacts with the checks that branch has merged.
 #
 # Each publisher completion triggers the gate, so the first one to finish must
-# not read the other two mid-upload. The readiness preflight below watches the
-# publisher runs for the same commit. It waits for them, and if they outlast a
+# not read the other two mid-upload. The three publishers write the same rolling
+# tags, so the readiness preflight below watches every active publisher run in
+# the repository, on any branch. It waits for them, and if they outlast a
 # bounded wait it defers with a notice; the last publisher completion triggers
 # a fresh gate that verifies the fully published releases.
 on:
@@ -41,7 +42,7 @@ on:
 
 permissions:
   contents: read
-  # The readiness preflight reads the runs of the other two publishers.
+  # The readiness preflight reads active runs of the three publishers.
   actions: read
 
 jobs:
@@ -52,7 +53,9 @@ jobs:
     # manual dispatch, the daily schedule — is still checked.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Readiness can consume 15 minutes; leave enough time for the verification
+    # downloads after it, including a deferred run that finishes its wait.
+    timeout-minutes: 45
     # Under the job, not the workflow: a workflow-level group is joined when the
     # run is created, before any job condition, so a skipped pull-request run
     # would still cancel a real gate. A skipped job never enters this group.
@@ -74,7 +77,8 @@ jobs:
           node-version: 24.14.0
 
       # A workflow_run event is one publisher finishing, not all three. Ask
-      # GitHub whether its siblings for the same commit are still active. The
+      # GitHub whether any publisher is still active anywhere in the repository:
+      # all three write the same rolling tags, including from android-shell. The
       # preflight sets ready=false when they outlast the bounded wait, so this
       # gate stays green and the final publisher completion verifies instead.
       - name: Wait for the other publishers

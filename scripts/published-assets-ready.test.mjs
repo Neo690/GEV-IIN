@@ -2,17 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  PUBLISHER_WORKFLOWS,
+  ACTIVE_RUN_STATUSES,
   activePublisherRuns,
+  listActivePublisherRuns,
   listWorkflowRuns,
-  selectPublisherRuns,
-  targetFromEvent,
+  scopeFromEvent,
   waitForPublishers,
   workflowRunsUrl,
 } from './published-assets-ready.mjs';
 
 const SHA = '758b39e9623daae477478f2ecd6dd479784e3dca';
-const OTHER_SHA = '2df34efe998be34526add625d703dce12cbdb649';
 
 function run(name, overrides = {}) {
   return {
@@ -34,135 +33,82 @@ function completed() {
   return [run('Windows installer'), run('Android APK'), run('iOS app')];
 }
 
-test('the latest run of each publisher is the one that can still be publishing', () => {
+test('every active publisher run is eligible, across branches and attempts', () => {
   const runs = [
     run('Windows installer', {
       id: 1,
       status: 'in_progress',
-      created_at: '2026-12-07T00:00:00Z',
-      run_started_at: '2026-12-07T00:00:00Z',
+      head_branch: 'main',
     }),
     run('Windows installer', {
       id: 2,
-      status: 'completed',
-      created_at: '2026-12-07T00:01:00Z',
-      run_started_at: '2026-12-07T00:01:00Z',
-    }),
-    run('Android APK', { id: 3, status: 'in_progress' }),
-    run('iOS app', { id: 4, status: 'completed' }),
-  ];
-  const selected = selectPublisherRuns(runs, {
-    mode: 'sha',
-    headSha: SHA,
-    headBranch: 'main',
-    event: 'push',
-  });
-  assert.deepEqual(
-    selected.map((entry) => entry.id),
-    [2, 3, 4],
-  );
-  assert.deepEqual(
-    activePublisherRuns(runs, {
-      mode: 'sha',
-      headSha: SHA,
-      headBranch: 'main',
-      event: 'push',
-    }).map((entry) => entry.name),
-    ['Android APK'],
-  );
-});
-
-test('only the target commit and event are considered', () => {
-  const runs = [
-    ...completed(),
-    run('Windows installer', {
-      id: 7,
-      status: 'in_progress',
-      head_sha: OTHER_SHA,
+      status: 'queued',
+      head_branch: 'android-shell',
     }),
     run('Android APK', {
-      id: 8,
+      id: 3,
+      status: 'waiting',
+      head_branch: 'android-shell',
+    }),
+    run('iOS app', { id: 4, status: 'requested' }),
+    run('iOS app', { id: 5, status: 'pending' }),
+    run('iOS app', { id: 6, status: 'completed' }),
+    run('iOS app', {
+      id: 7,
       status: 'in_progress',
       event: 'pull_request',
     }),
+    run('CI', { id: 8, status: 'in_progress' }),
   ];
-  const target = {
-    mode: 'sha',
-    headSha: SHA,
-    headBranch: 'main',
-    event: 'push',
-  };
   assert.deepEqual(
-    selectPublisherRuns(runs, target).map((entry) => entry.id),
-    [1, 1, 1],
+    activePublisherRuns(runs).map((entry) => entry.id),
+    [1, 2, 3, 4, 5],
   );
-  assert.deepEqual(activePublisherRuns(runs, target), []);
 });
 
-test('a scheduled gate watches active publishers on the default branch', () => {
+test('a duplicate run id is only reported once', () => {
   const runs = [
-    run('Windows installer', { id: 1, status: 'completed' }),
-    run('Android APK', { id: 2, status: 'queued', head_branch: 'main' }),
-    run('iOS app', {
-      id: 3,
-      status: 'in_progress',
-      head_branch: 'android-shell',
-    }),
-    run('iOS app', { id: 4, status: 'in_progress', event: 'pull_request' }),
+    run('Windows installer', { id: 1, status: 'queued' }),
+    run('Windows installer', { id: 1, status: 'in_progress' }),
   ];
-  const target = { mode: 'branch', headBranch: 'main' };
   assert.deepEqual(
-    activePublisherRuns(runs, target).map((entry) => entry.name),
-    ['Android APK'],
+    activePublisherRuns(runs).map((entry) => entry.id),
+    [1],
   );
 });
 
-test('the event names the publishing commit, or the default branch', () => {
-  assert.deepEqual(
-    targetFromEvent({
+test('the event names the triggering commit, or the default branch', () => {
+  assert.equal(
+    scopeFromEvent({
       workflow_run: {
         head_sha: SHA,
         head_branch: 'main',
         event: 'push',
       },
     }),
-    { mode: 'sha', headSha: SHA, headBranch: 'main', event: 'push' },
+    `commit ${SHA}`,
   );
-  assert.deepEqual(
-    targetFromEvent({ repository: { default_branch: 'main' } }, {}),
-    { mode: 'branch', headBranch: 'main' },
+  assert.equal(
+    scopeFromEvent({ repository: { default_branch: 'main' } }, {}),
+    'main',
   );
-  assert.deepEqual(
-    targetFromEvent(
+  assert.equal(
+    scopeFromEvent(
       { repository: { default_branch: 'main' } },
       { GITHUB_REF_NAME: 'android-shell' },
     ),
-    { mode: 'branch', headBranch: 'main' },
+    'main',
   );
 });
 
-test('the API query asks for the commit or the branch', () => {
+test('the API query pages through active runs', () => {
   assert.equal(
-    workflowRunsUrl({
-      repo: 'o/r',
-      target: { mode: 'sha', headSha: SHA },
-    }),
-    `https://api.github.com/repos/o/r/actions/runs?per_page=100&head_sha=${SHA}`,
+    workflowRunsUrl({ repo: 'o/r', status: 'queued' }),
+    'https://api.github.com/repos/o/r/actions/runs?per_page=100&status=queued&page=1',
   );
   assert.equal(
-    workflowRunsUrl({
-      repo: 'o/r',
-      target: { mode: 'branch', headBranch: 'main' },
-    }),
-    'https://api.github.com/repos/o/r/actions/runs?per_page=100&branch=main',
-  );
-  assert.equal(
-    workflowRunsUrl({
-      repo: 'o/r',
-      target: { mode: 'branch', headBranch: 'main' },
-      status: 'queued',
-    }),
-    'https://api.github.com/repos/o/r/actions/runs?per_page=100&branch=main&status=queued',
+    workflowRunsUrl({ repo: 'o/r', status: 'in_progress', page: 2 }),
+    'https://api.github.com/repos/o/r/actions/runs?per_page=100&status=in_progress&page=2',
   );
 });
 
@@ -170,15 +116,41 @@ test('an API failure is surfaced instead of looking settled', async () => {
   await assert.rejects(
     listWorkflowRuns({
       repo: 'o/r',
-      target: { mode: 'sha', headSha: SHA, event: 'push' },
       token: 'test-token',
+      status: 'queued',
       fetchImpl: async () => new Response('{}', { status: 502 }),
     }),
     /HTTP 502/,
   );
 });
 
-test('a scheduled gate asks only for the active publisher statuses', async () => {
+test('listWorkflowRuns follows pages until the last one', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(String(url));
+    const page = new URL(url).searchParams.get('page');
+    const workflow_runs =
+      page === '1'
+        ? Array.from({ length: 100 }, (_, index) =>
+            run('CI', { id: index + 1, status: 'queued' }),
+          )
+        : [run('CI', { id: 101, status: 'queued' })];
+    return new Response(JSON.stringify({ workflow_runs }), { status: 200 });
+  };
+  const runs = await listWorkflowRuns({
+    repo: 'o/r',
+    token: 'test-token',
+    status: 'queued',
+    fetchImpl,
+  });
+  assert.equal(runs.length, 101);
+  assert.deepEqual(
+    urls.map((url) => new URL(url).searchParams.get('page')),
+    ['1', '2'],
+  );
+});
+
+test('listActivePublisherRuns asks for every non-completed status', async () => {
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(String(url));
@@ -186,29 +158,22 @@ test('a scheduled gate asks only for the active publisher statuses', async () =>
     return new Response(
       JSON.stringify({
         workflow_runs: [
-          run('Android APK', {
-            id: status === 'queued' ? 1 : 2,
-            status,
-          }),
+          run('Android APK', { id: status, status, head_branch: 'main' }),
         ],
       }),
       { status: 200 },
     );
   };
-  const runs = await listWorkflowRuns({
+  const runs = await listActivePublisherRuns({
     repo: 'o/r',
-    target: { mode: 'branch', headBranch: 'main' },
     token: 'test-token',
     fetchImpl,
   });
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, ACTIVE_RUN_STATUSES.length);
   assert.deepEqual(
-    runs.map((entry) => entry.status),
-    ['queued', 'in_progress'],
+    urls.map((url) => new URL(url).searchParams.get('status')),
+    ACTIVE_RUN_STATUSES,
   );
-  assert.ok(urls.every((url) => url.includes('branch=main')));
-  assert.ok(urls.some((url) => url.includes('status=queued')));
-  assert.ok(urls.some((url) => url.includes('status=in_progress')));
 });
 
 test('the gate waits for the active publisher and then verifies', async () => {
@@ -227,10 +192,10 @@ test('the gate waits for the active publisher and then verifies', async () => {
     ],
   ];
   const result = await waitForPublishers({
-    target: { mode: 'sha', headSha: SHA, headBranch: 'main', event: 'push' },
     fetchRuns: async () => pages.shift(),
     waitMs: 1_000,
     pollMs: 100,
+    settleMs: 0,
     now: () => now,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -246,7 +211,6 @@ test('a still-active publisher defers instead of producing a red gate', async ()
   let now = 0;
   const sleeps = [];
   const result = await waitForPublishers({
-    target: { mode: 'sha', headSha: SHA, headBranch: 'main', event: 'push' },
     fetchRuns: async () => [
       run('Windows installer', { status: 'in_progress' }),
       run('Android APK', { status: 'completed' }),
@@ -254,6 +218,7 @@ test('a still-active publisher defers instead of producing a red gate', async ()
     ],
     waitMs: 250,
     pollMs: 100,
+    settleMs: 0,
     now: () => now,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -268,10 +233,26 @@ test('a still-active publisher defers instead of producing a red gate', async ()
   assert.deepEqual(sleeps, [100, 100, 50]);
 });
 
-test('the three publisher names are the three workflows that write releases', () => {
-  assert.deepEqual(PUBLISHER_WORKFLOWS, [
-    'Windows installer',
-    'Android APK',
-    'iOS app',
-  ]);
+test('a clean read is rechecked after a short settle before verifying', async () => {
+  let now = 0;
+  const sleeps = [];
+  const pages = [
+    completed(),
+    [run('Windows installer', { status: 'queued' })],
+    completed(),
+    completed(),
+  ];
+  const result = await waitForPublishers({
+    fetchRuns: async () => pages.shift(),
+    waitMs: 1_000,
+    pollMs: 100,
+    settleMs: 50,
+    now: () => now,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    },
+  });
+  assert.equal(result.ready, true);
+  assert.deepEqual(sleeps, [50, 100, 50]);
 });
