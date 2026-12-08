@@ -31,7 +31,15 @@ import { readFileSync } from 'node:fs';
 const BASELINE_TOOLS = JSON.parse(readFileSync(new URL('../../scripts/voice-bench/baseline-tools-4b56d0e9.json', import.meta.url), 'utf8'));
 
 const byPhrase = (text) => CORE_PHRASES.find((p) => p.phrase === text);
+const capabilityByPhrase = (text) =>
+  CAPABILITY_EXTRAS.find((p) => p.phrase === text);
 const coverage = (id) => COVERAGE_PROBE.find((c) => c.id === id);
+const assertGradedCall = (phrase, calls, expected) => {
+  const grade = gradeCore(phrase, calls);
+  assert.equal(grade.toolOk, expected.toolOk ?? true);
+  assert.equal(grade.typedArgsOk, expected.typedArgsOk);
+  assert.equal(grade.fullCallOk, expected.fullCallOk);
+};
 
 test('toChatTools wraps every Realtime tool without changing names or descriptions', () => {
   const chat = toChatTools(GEV_REALTIME_TOOLS);
@@ -308,6 +316,49 @@ test('ROUTING_PHRASES is the core table; capability items are well-formed', () =
   const count = { name: 'analyst_query', args: { layers: ['flights'], scope: { kind: 'view' } } };
   assert.equal(gradeDialogue(second, [[count], [{ name: 'track_entity', args: { referent: 2 } }]]).ok, true);
   assert.equal(gradeDialogue(second, [[count], [{ name: 'track_entity', args: { query: 'nearest' } }]]).ok, false);
+});
+
+test('bench extras pin the building context and vessel layer arguments', () => {
+  const building = capabilityByPhrase('what is this building?');
+  const vessels = capabilityByPhrase('show me vessels');
+  assert.ok(building, 'the building case is in the bench table');
+  assert.ok(vessels, 'the vessels case is in the bench table');
+  assert.equal(building.expect, 'spatial_selection');
+  assert.equal(vessels.expect, 'set_layer_visibility');
+
+  assertGradedCall(
+    building,
+    [{ name: 'spatial_selection', args: { action: 'context' } }],
+    { typedArgsOk: true, fullCallOk: true },
+  );
+  for (const action of ['color_by_use', 'recorded_height']) {
+    assertGradedCall(
+      building,
+      [{ name: 'spatial_selection', args: { action } }],
+      { typedArgsOk: false, fullCallOk: false },
+    );
+  }
+
+  const vesselsOn = {
+    name: 'set_layer_visibility',
+    args: { layerId: 'ais-live-vessels', enabled: true },
+  };
+  assertGradedCall(vessels, [vesselsOn], {
+    typedArgsOk: true,
+    fullCallOk: true,
+  });
+  for (const layerId of ['flights', 'ais']) {
+    assertGradedCall(
+      vessels,
+      [{ ...vesselsOn, args: { ...vesselsOn.args, layerId } }],
+      { typedArgsOk: false, fullCallOk: false },
+    );
+  }
+  assertGradedCall(
+    vessels,
+    [{ ...vesselsOn, args: { ...vesselsOn.args, enabled: false } }],
+    { typedArgsOk: false, fullCallOk: false },
+  );
 });
 
 test('coverage v2: a count for the removed drawn-area scope is never graded correct', () => {

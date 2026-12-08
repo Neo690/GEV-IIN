@@ -1,7 +1,12 @@
 /** Synthetic 3D Tiles integration fixture. This is not Google photogrammetry. */
-import puppeteer from 'puppeteer';
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
+import {
+  bootSpatialPage,
+  installBuildingFixture,
+  launchSpatialBrowser,
+  wait,
+} from './spatial-browser-harness.mjs';
 const out = 'output/spatial-review/tiles';
 await fs.mkdir(out, { recursive: true });
 // A glTF cube with normals, in Y-up coordinates, packed as a GLB tile.
@@ -91,7 +96,7 @@ const bin = Buffer.concat(buffers),
     materials: [
       {
         pbrMetallicRoughness: {
-          baseColorFactor: [0.7, 0.7, 0.7, 1],
+          baseColorFactor: [0.18, 0.18, 0.18, 1],
           metallicFactor: 0,
           roughnessFactor: 1,
         },
@@ -133,15 +138,7 @@ const binHeader = Buffer.alloc(8);
 binHeader.writeUInt32LE(bin.length, 0);
 binHeader.writeUInt32LE(0x004e4942, 4);
 const glb = Buffer.concat([header, json, binHeader, bin]).toString('base64');
-const browser = await puppeteer.launch({
-  headless: true,
-  args: [
-    '--no-sandbox',
-    '--use-gl=angle',
-    '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader',
-  ],
-});
+const browser = await launchSpatialBrowser();
 const page = await browser.newPage(),
   errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -149,21 +146,28 @@ page.on('console', (m) => {
   if (m.type() === 'error' || m.type() === 'warn')
     console.log(m.type(), m.text().slice(0, 600));
 });
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
-  await page.setViewport({ width: 1440, height: 900 });
-  await page.goto(
-    'http://localhost:4173/?welcome=0#v=2&lat=30.2672&lon=-97.7431&alt=1600&heading=0&pitch=-90&roll=0&style=normal&bloom=0&sharpen=0&bi=0&bv=2&sc=0&map=esri-imagery',
-  );
-  await page.waitForFunction(
-    () =>
-      window.__godsEyeView?.spatialWorkspace &&
-      document.querySelector('#loading-screen')?.classList.contains('hidden') &&
-      window.__godsEyeView.viewer.scene.globe.tilesLoaded,
-    { timeout: 60000 },
-  );
+  await bootSpatialPage(page, {
+    view: {
+      v: 2,
+      lat: 30.2672,
+      lon: -97.7431,
+      alt: 1600,
+      heading: 0,
+      pitch: -90,
+      roll: 0,
+      style: 'normal',
+      bloom: 0,
+      sharpen: 0,
+      bi: 0,
+      bv: 2,
+      sc: 0,
+      map: 'esri-imagery',
+    },
+    timeout: 60000,
+  });
   await wait(3000);
-  const fixture = await page.evaluate(async (glb) => {
+  const setup = await page.evaluate(async (glb) => {
     const v = window.__godsEyeView.viewer,
       C = window.__CESIUM__,
       lon = -97.7431,
@@ -232,20 +236,13 @@ try {
         },
       ],
     };
-    const original = window.fetch;
-    window.fetch = function (input, init) {
-      return String(input).includes('/api/overpass') &&
-        String(init?.body).includes('building')
-        ? Promise.resolve(
-            new Response(JSON.stringify(payload), {
-              headers: { 'Content-Type': 'application/json' },
-            }),
-          )
-        : original.call(this, input, init);
-    };
     v.scene.requestRender();
-    return { ground };
+    return { ground, payload };
   }, glb);
+  await installBuildingFixture(page, JSON.stringify(setup.payload), {
+    beforeLoad: false,
+  });
+  const fixture = { ground: setup.ground };
   await wait(8000);
   await page.screenshot({ path: `${out}/01-before.png` });
   console.log(

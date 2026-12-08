@@ -1,33 +1,22 @@
 #!/usr/bin/env node
 /** Rendered spatial acceptance. Optional real-OSM replay isolates interaction regressions. */
 import fs from 'node:fs/promises';
-import puppeteer from 'puppeteer';
 import sharp from 'sharp';
-const base = process.env.QA_BASE_URL || 'http://localhost:4173';
+import {
+  bootSpatialPage,
+  findPickableBuildings,
+  installBuildingFixture,
+  launchSpatialBrowser,
+  setOverheadCamera,
+  spatialState,
+  wait,
+} from './spatial-browser-harness.mjs';
 const out = process.env.QA_SPATIAL_OUT || 'output/spatial-review/browser';
 await fs.mkdir(out, { recursive: true });
 const fixture = process.env.QA_OSM_FIXTURE
   ? await fs.readFile(process.env.QA_OSM_FIXTURE, 'utf8')
   : null;
-const headful = process.env.QA_HEADFUL === '1';
-const browser = await puppeteer.launch({
-  headless: !headful,
-  ...(headful
-    ? {
-        executablePath:
-          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      }
-    : {}),
-  args: [
-    '--no-sandbox',
-    '--use-gl=angle',
-    headful ? '--use-angle=metal' : '--use-angle=swiftshader',
-    '--enable-gpu',
-    '--enable-unsafe-swiftshader',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-  ],
-});
+const browser = await launchSpatialBrowser();
 const page = await browser.newPage();
 const checks = [],
   errors = [];
@@ -38,47 +27,27 @@ const check = (name, pass, detail) => {
     `${pass ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + JSON.stringify(detail) : ''}`,
   );
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 page.on('pageerror', (e) => errors.push(e.message));
-if (fixture) {
-  // Intercept only this source at the fetch boundary. Global Chrome request
-  // interception stalls Cesium terrain workers and produces a blank globe.
-  await page.evaluateOnNewDocument((payload) => {
-    const original = window.fetch;
-    window.fetch = function (input, init) {
-      if (
-        String(input).includes('/api/overpass') &&
-        String(init?.body).includes('building')
-      )
-        return Promise.resolve(
-          new Response(payload, {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        );
-      return original.call(this, input, init);
-    };
-  }, fixture);
-}
-const state = () =>
-  page.evaluate(() => window.__godsEyeView.spatialWorkspace.diagnostics());
+if (fixture) await installBuildingFixture(page, fixture);
 try {
-  await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
-  await page.bringToFront();
-  await page.goto(
-    `${base}/?welcome=0#v=2&lat=30.2618&lon=-97.7431&alt=1400&heading=0&pitch=-65&roll=0&style=normal&bloom=0&sharpen=0&bi=0&bv=2&sc=0&map=esri-imagery`,
-    { waitUntil: 'domcontentloaded' },
-  );
-  await page.waitForFunction(
-    () =>
-      window.__godsEyeView?.spatialWorkspace &&
-      document.querySelector('#loading-screen')?.classList.contains('hidden'),
-    { timeout: 90000 },
-  );
-  await page.waitForFunction(
-    () => window.__godsEyeView.viewer.scene.globe.tilesLoaded,
-    { timeout: 45000 },
-  );
+  await bootSpatialPage(page, {
+    view: {
+      v: 2,
+      lat: 30.2618,
+      lon: -97.7431,
+      alt: 1400,
+      heading: 0,
+      pitch: -65,
+      roll: 0,
+      style: 'normal',
+      bloom: 0,
+      sharpen: 0,
+      bi: 0,
+      bv: 2,
+      sc: 0,
+      map: 'esri-imagery',
+    },
+  });
   await wait(1500);
   await page.click('.spatial-launch');
   await page.click('[data-action="load"]');
@@ -90,7 +59,7 @@ try {
       ),
     { timeout: 50000 },
   );
-  const loaded = await state();
+  const loaded = await spatialState(page);
   check(
     'real OSM buildings load within bounded count',
     loaded.loaded > 0 && loaded.loaded <= 500,
@@ -128,7 +97,7 @@ try {
   check(
     'category colors and canonical count',
     (await page.$eval('.spatial-legend', (e) => !e.hidden)) &&
-      (await state()).selected === loaded.loaded,
+      (await spatialState(page)).selected === loaded.loaded,
   );
   await page.screenshot({ path: `${out}/02-categories.png` });
   await page.click('.spatial-evidence summary');
@@ -142,7 +111,7 @@ try {
   await page.screenshot({ path: `${out}/03-evidence-focus.png` });
   check(
     'camera focus retains selection',
-    (await state()).selected === loaded.loaded,
+    (await spatialState(page)).selected === loaded.loaded,
   );
   check(
     'focus stays above loaded roofline',
@@ -162,14 +131,10 @@ try {
   );
   await page.click('.spatial-evidence summary');
   // Return to an overhead view with room for a drawn polygon.
-  await page.evaluate(() => {
-    const { viewer } = window.__godsEyeView;
-    const C = window.__CESIUM__;
-    viewer.camera.setView({
-      destination: C.Cartesian3.fromDegrees(-97.7431, 30.2672, 1200),
-      orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
-    });
-    viewer.scene.requestRender();
+  await setOverheadCamera(page, {
+    lon: -97.7431,
+    lat: 30.2672,
+    height: 1200,
   });
   await wait(1200);
   await page.click('[data-action="draw"]');
@@ -181,7 +146,7 @@ try {
   ])
     await page.mouse.click(x, y);
   await page.click('[data-action="finish"]');
-  const drawn = await state();
+  const drawn = await spatialState(page);
   check(
     'category colors remain enabled after drawing',
     await page.$eval('.spatial-legend', (e) => !e.hidden),
@@ -201,7 +166,8 @@ try {
   await wait(1400);
   check(
     'refresh attaches calculated answer to current revision',
-    (await state()).answerRevision === (await state()).revision,
+    (await spatialState(page)).answerRevision ===
+      (await spatialState(page)).revision,
   );
   await page.screenshot({ path: `${out}/04-drawn-answer.png` });
   await page.click('[data-question="height"]');
@@ -224,42 +190,7 @@ try {
       fps: 24,
       quality: 24,
     });
-  const pickable = await page.evaluate(() => {
-    const v = window.__godsEyeView.viewer,
-      C = window.__CESIUM__,
-      result = [];
-    for (const e of v.dataSources.getByName('gev-spatial-buildings')[0].entities
-      .values) {
-      if (!e.polygon) continue;
-      const center = C.Cartographic.fromCartesian(
-        C.BoundingSphere.fromPoints(e.polygon.hierarchy.getValue().positions)
-          .center,
-      );
-      center.height =
-        (v.scene.globe.getHeight(center) || 0) +
-        e.polygon.extrudedHeight.getValue(v.clock.currentTime) +
-        0.5;
-      const p = C.SceneTransforms.worldToWindowCoordinates(
-        v.scene,
-        C.Cartesian3.fromRadians(
-          center.longitude,
-          center.latitude,
-          center.height,
-        ),
-      );
-      if (
-        p &&
-        p.x > 280 &&
-        p.x < 880 &&
-        p.y > 180 &&
-        p.y < 680 &&
-        v.scene.pick(p)?.id?.__gevBuildingId === e.__gevBuildingId
-      )
-        result.push({ x: p.x, y: p.y, id: e.__gevBuildingId });
-      if (result.length === 2) break;
-    }
-    return result;
-  });
+  const pickable = await findPickableBuildings(page);
   check(
     'visible building volumes are independently pickable',
     pickable.length === 2,
@@ -273,7 +204,7 @@ try {
   await page.keyboard.up('Shift');
   check(
     'Shift-click compares exactly two buildings',
-    (await state()).selected === 2,
+    (await spatialState(page)).selected === 2,
   );
   await page.type('#spatial-question-input', 'How far apart are these?');
   await page.click('.spatial-question button');
@@ -354,7 +285,8 @@ try {
   await page.mouse.up();
   check(
     'freehand drag closes a usable world-space area',
-    !(await state()).drawing && (await state()).selected > 0,
+    !(await spatialState(page)).drawing &&
+      (await spatialState(page)).selected > 0,
   );
   await page.screenshot({ path: `${out}/09-freehand-area.png` });
   // Recovery and keyboard checks are kept out of the presentation clip.
@@ -369,7 +301,7 @@ try {
   await page.click('[data-action="finish"]');
   check(
     'invalid outline restores camera',
-    !(await state()).drawing &&
+    !(await spatialState(page)).drawing &&
       (await page.evaluate(
         () =>
           window.__godsEyeView.viewer.scene.screenSpaceCameraController
@@ -381,7 +313,7 @@ try {
   await page.keyboard.press('Enter');
   check(
     'Enter activates Cancel rather than finishing',
-    !(await state()).drawing,
+    !(await spatialState(page)).drawing,
   );
   // Measure actual browser-side selection/query costs already instrumented by the app.
   await page.click('[data-action="all"]');
@@ -389,7 +321,7 @@ try {
     await page.click('[data-question="overview"]');
     await page.click('[data-question="use"]');
   }
-  const diagnostics = await state();
+  const diagnostics = await spatialState(page);
   const selectionMax = Math.max(...diagnostics.metrics.selections),
     localQueryMax = Math.max(
       ...diagnostics.metrics.queries
@@ -461,7 +393,7 @@ try {
   await page.click('.spatial-close');
   check(
     'closing releases camera control',
-    !(await state()).open &&
+    !(await spatialState(page)).open &&
       (await page.evaluate(
         () =>
           window.__godsEyeView.viewer.scene.screenSpaceCameraController
