@@ -3,7 +3,8 @@ import { readResponseBytesCapped } from './common/http.js';
 import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
 
 /**
- * The one upstream the standalone shell cannot reach itself.
+ * The bounded relay for upstream reads the standalone shell cannot make
+ * itself.
  *
  * The APK serves the bundle from `https://appassets.androidplatform.net`, so a
  * layer's `fetch('/api/…')` hits the asset store and 404s. The shell replays
@@ -14,8 +15,8 @@ import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
  *
  * It is a deliberately narrow door, not an open proxy:
  *  - only GET, and only the exact URLs this build's transit registry publishes
- *    (plus the pinned floor and OpenFreeMap tile routes below), so a request
- *    cannot name a host the catalogue never cleared (no SSRF);
+ *    (plus the small pinned route list below), so a request cannot name a host
+ *    the catalogue never cleared (no SSRF);
  *  - https only, no credentials, no non-standard port, no fragment;
  *  - no redirects followed — an allow-listed URL cannot bounce the relay
  *    somewhere else;
@@ -28,6 +29,9 @@ import { makeCostRateLimiter, clientKey } from './common/rate-limit.js';
 
 /**
  * Upstreams the shell needs that the transit registry does not name.
+ *
+ * Some are layer reads whose provider stopped sending CORS headers; others are
+ * map assets the shell cannot fetch itself.
  *
  * A transit vehicle is not shown until a ground floor resolves — a sprite
  * parked at sea level under a hill is worse than no sprite — and the page asks
@@ -72,6 +76,17 @@ const EXTRA_ROUTES = Object.freeze([
   Object.freeze({
     origin: 'https://www.gdacs.org',
     pathname: '/gdacsapi/api/events/geteventlist/SEARCH',
+  }),
+  /**
+   * The EMSC FDSN query the Earthquakes (EMSC) layer reads. The endpoint
+   * intermittently omits CORS headers, so the layer's browser-direct read
+   * falls back onto this relay; only the FDSN query path is reachable, and its
+   * window/paging query is the only variable (see src/layers/emscSeismic/
+   * source.js readEmscResponse).
+   */
+  Object.freeze({
+    origin: 'https://www.seismicportal.eu',
+    pathname: '/fdsnws/event/1/query',
   }),
 ]);
 
@@ -220,6 +235,13 @@ export function upstreamRelayProxy({
       // An upstream 429 is worth passing on: the shell backs off on it.
       const status = response.status === 429 ? 429 : 502;
       return json(res, status, { error: 'upstream_unavailable' });
+    }
+
+    // An FDSN 204 means "no events in this window", not an empty JSON body.
+    // Preserve it so the EMSC source keeps treating a quiet day as a snapshot.
+    if (response.status === 204) {
+      await response.body?.cancel().catch(() => {});
+      return send(res, 204, '');
     }
 
     let bytes;

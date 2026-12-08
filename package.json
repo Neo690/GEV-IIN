@@ -64,6 +64,7 @@
     "qa:street-level:fixtures": "node scripts/qa-street-level.mjs --fixtures",
     "qa:sentinel-rotation": "node scripts/qa-sentinel-rotation.mjs",
     "qa:keyless-layers": "node scripts/qa-keyless-live-layers.mjs",
+    "qa:emsc-upstream-relay": "node scripts/qa-emsc-upstream-relay.mjs",
     "qa:keyed-layers": "node scripts/qa-keyless-live-layers.mjs --keyed",
     "qa:layer-matrix": "node scripts/qa-layer-activation-matrix.mjs",
     "qa:fixture-drift": "node scripts/check-fixture-drift.mjs",

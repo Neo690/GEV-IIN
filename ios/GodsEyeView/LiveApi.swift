@@ -51,6 +51,9 @@ struct LiveApi {
     // GDACS current events (no CORS header any more; the disasters layer
     // fetches its pages through /api/upstream).
     "www.gdacs.org",
+    // EMSC's FDSN query (it intermittently omits CORS headers; the earthquakes
+    // layer retries the read through /api/upstream).
+    "www.seismicportal.eu",
     // NHC cyclone status and its published forecast GIS layers.
     "www.nhc.noaa.gov",
     "mapservices.weather.noaa.gov",
@@ -715,10 +718,20 @@ struct LiveApi {
     }
 
     do {
-      let body = try await Self.readUpstream(target)
-      guard !body.isEmpty else { throw LiveApiError.emptyBody }
-      cache.write(key, body)
-      return upstreamBody(body, binary: binary, cache: "MISS")
+      let read = try await Self.readUpstream(target)
+      if read.status == 204 {
+        // No rows now: do not serve the previous window from the 60 s cache.
+        cache.remove(key)
+        return bytes(
+          204,
+          Data(),
+          mime: "application/json; charset=utf-8",
+          headers: [:]
+        )
+      }
+      guard !read.body.isEmpty else { throw LiveApiError.emptyBody }
+      cache.write(key, read.body)
+      return upstreamBody(read.body, binary: binary, cache: "MISS")
     } catch {
       if let entry = cache.read(key) {
         return upstreamBody(entry.body, binary: binary, cache: "STALE")
@@ -754,7 +767,9 @@ struct LiveApi {
   }
 
   /// Read one allowlisted host, following a few redirects that stay on it.
-  private static func readUpstream(_ target: URL) async throws -> Data {
+  private static func readUpstream(
+    _ target: URL
+  ) async throws -> (status: Int, body: Data) {
     guard target.scheme?.lowercased() == "https",
       let host = target.host?.lowercased(),
       upstreamHostAllowed(host)
@@ -785,13 +800,15 @@ struct LiveApi {
         continue
       }
 
+      // An FDSN 204 means "no events in this window", not a failed empty body.
+      if status == 204 { return (204, Data()) }
       guard (200..<300).contains(status) else {
         throw LiveApiError.httpStatus(status)
       }
       guard data.count <= upstreamMaxBytes else {
         throw LiveApiError.bodyTooLarge
       }
-      return data
+      return (status, data)
     }
     throw LiveApiError.tooManyRedirects
   }
@@ -985,6 +1002,12 @@ private final class BodyCache {
     lock.lock()
     defer { lock.unlock() }
     return entries[key]
+  }
+
+  func remove(_ key: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    entries.removeValue(forKey: key)
   }
 
   @discardableResult

@@ -6,6 +6,53 @@ import {
   fdsnFormatInstant,
 } from './source.js';
 
+const NOW = new Date(Date.parse('2026-11-03T08:00:00.000Z'));
+const FEATURE = {
+  id: 'u1',
+  geometry: { type: 'Point', coordinates: [5, 5, -3] },
+  properties: {
+    mag: 4,
+    unid: 'u1',
+    time: '2026-11-03T05:40:17Z',
+    lat: 5,
+    lon: 5,
+    depth: 3,
+  },
+};
+const ROW = {
+  stableId: 'u1',
+  emscId: 'u1',
+  lon: 5,
+  lat: 5,
+  depthKm: 3,
+  mag: 4,
+  place: null,
+  time: Date.parse('2026-11-03T05:40:17Z'),
+  magtype: null,
+};
+const feed = (...features) => ({ type: 'FeatureCollection', features });
+
+function response(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  };
+}
+
+function sourceWith(fetchImpl) {
+  return createEmscEarthquakeSource({
+    now: () => NOW,
+    fetchImpl,
+  });
+}
+
+function relayedTarget(url) {
+  const relay = new URL(url, 'http://app.test');
+  assert.equal(relay.pathname, '/api/upstream', url);
+  return relay.searchParams.get('url');
+}
+
 test('fdsnFormatInstant strips milliseconds and offsets', () => {
   assert.equal(
     fdsnFormatInstant(new Date('2026-11-03T05:40:17.688Z')),
@@ -29,80 +76,98 @@ test('buildEmscQueryUrl targets the 24h M2.5+ json window for the requested mome
   assert.equal(parsed.searchParams.get('endtime'), '2026-11-03T08:00:00');
 });
 
-test('createEmscEarthquakeSource validates a parsed feed, accepts 204 as empty, and rejects failures', async () => {
-  const good = feat => ({
-    type: 'FeatureCollection',
-    features: [feat],
+test('a direct feed is validated whole', async () => {
+  let calls = 0;
+  const rows = await sourceWith(async () => {
+    calls += 1;
+    return response(200, feed(FEATURE));
+  }).getSnapshot();
+  assert.deepEqual(rows, [ROW]);
+  assert.equal(calls, 1);
+});
+
+test('a browser-refused direct read retries the same FDSN query through /api/upstream', async () => {
+  const calls = [];
+  const source = sourceWith(async (url) => {
+    calls.push(url);
+    if (calls.length === 1) throw new TypeError('Failed to fetch');
+    return response(200, feed(FEATURE));
   });
-  const feature = {
-    id: 'u1',
-    geometry: { type: 'Point', coordinates: [5, 5, -3] },
-    properties: { mag: 4, unid: 'u1', time: '2026-11-03T05:40:17Z', lat: 5, lon: 5, depth: 3 },
+
+  assert.deepEqual(await source.getSnapshot(), [ROW]);
+  assert.equal(calls.length, 2);
+  assert.equal(relayedTarget(calls[1]), calls[0]);
+});
+
+test('a transient direct answer also retries through the relay', async () => {
+  const calls = [];
+  const source = sourceWith(async (url) => {
+    calls.push(url);
+    return calls.length === 1 ? response(502) : response(200, feed(FEATURE));
+  });
+
+  assert.deepEqual(await source.getSnapshot(), [ROW]);
+  assert.equal(calls.length, 2);
+  assert.equal(relayedTarget(calls[1]), calls[0]);
+});
+
+test('a 204 from the direct read or the relay is an empty snapshot, never an empty JSON body', async () => {
+  const read = async (relayFirst) => {
+    let calls = 0;
+    const rows = await sourceWith(async () => {
+      calls += 1;
+      if (relayFirst && calls === 1) throw new TypeError('Failed to fetch');
+      return response(204);
+    }).getSnapshot();
+    return { rows, calls };
   };
 
-  const journeys = [
-    {
-      name: 'feed from server',
-      send: { status: 200, body: good(feature) },
-    },
-    {
-      name: 'empty window (204)',
-      send: { status: 204 },
-    },
-    {
-      name: 'HTTP failures',
-      send: { status: 502, body: {} },
-      rejects: new RegExp('502'),
-    },
-    {
-      name: 'malformed body',
-      send: { status: 200, body: { features: null } },
-      rejects: new RegExp('Malformed'),
-    },
-  ];
+  assert.deepEqual(await read(false), { rows: [], calls: 1 });
+  assert.deepEqual(await read(true), { rows: [], calls: 2 });
+});
 
-  const row = {
-    stableId: 'u1',
-    emscId: 'u1',
-    lon: 5,
-    lat: 5,
-    depthKm: 3,
-    mag: 4,
-    place: null,
-    time: Date.parse('2026-11-03T05:40:17Z'),
-    magtype: null,
-  };
+test('a relay failure fails the snapshot, and a failed response is not parsed', async () => {
+  const calls = [];
+  const source = sourceWith(async (url) => {
+    calls.push(url);
+    return response(calls.length === 1 ? 502 : 503);
+  });
 
-  for (const journey of journeys) {
-    const fetches = [];
-    const source = createEmscEarthquakeSource({
-      now: () => new Date(Date.parse('2026-11-03T08:00:00.000Z')),
-      fetchImpl: (url) => {
-        fetches.push(url);
-        return Promise.resolve({
-          ok: journey.send.status === 200 || journey.send.status === 204,
-          status: journey.send.status,
-          json: async () => journey.send.body,
-        });
-      },
-    });
+  await assert.rejects(source.getSnapshot(), /EMSC HTTP 503/);
+  assert.equal(calls.length, 2);
+  assert.equal(relayedTarget(calls[1]), calls[0]);
+});
 
-    if (journey.rejects) {
-      await assert.rejects(source.getSnapshot(), journey.rejects, journey.name);
-    } else if (journey.send.status >= 200 && journey.send.status < 300) {
-      const rows = await source.getSnapshot();
-      assert.equal(fetches.length, 1, journey.name);
-      if (journey.send.status === 204) {
-        assert.deepEqual(rows, [], journey.name);
-      } else {
-        assert.deepEqual(rows, [row], journey.name);
-      }
-    } else {
-      await assert.rejects(
-        source.getSnapshot(),
-        new RegExp(`${journey.send.status}|Malformed`),
-        journey.name,
-      );
-    }
-  }
+test('a malformed direct or relayed payload is rejected after validation', async () => {
+  let calls = 0;
+  const direct = sourceWith(async () => {
+    calls += 1;
+    return response(200, { features: null });
+  });
+  await assert.rejects(direct.getSnapshot(), /Malformed EMSC response/);
+  assert.equal(calls, 1, 'a malformed body is not a connection failure');
+
+  calls = 0;
+  const relayed = sourceWith(async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError('Failed to fetch');
+    return response(200, { features: null });
+  });
+  await assert.rejects(relayed.getSnapshot(), /Malformed EMSC response/);
+  assert.equal(calls, 2);
+});
+
+test('an aborted direct read does not start the relay fallback', async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const source = sourceWith(async () => {
+    calls.push('fetch');
+    controller.abort();
+    throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+  });
+
+  await assert.rejects(source.getSnapshot({ signal: controller.signal }), {
+    name: 'AbortError',
+  });
+  assert.equal(calls.length, 1);
 });

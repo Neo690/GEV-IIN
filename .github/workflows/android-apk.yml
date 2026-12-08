@@ -3,6 +3,9 @@ name: Android APK
 # The point of this workflow is that the phone needs nothing but a browser: it
 # opens the release page, downloads the APK and installs it. No Node, no
 # Gradle, no adb, no computer.
+#
+# Pull requests compile the shell only; the rolling release is written only by
+# a push to a release branch or a manual dispatch.
 on:
   push:
     branches: [android-shell, main]
@@ -24,6 +27,20 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/release-provenance.mjs'
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'src/**'
+      - 'public/**'
+      - 'build/**'
+      - 'server/**'
+      - 'config/**'
+      - 'index.html'
+      - 'style.css'
+      - 'vite.config.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,8 +51,82 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  compile:
+    name: Compile the Android shell
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.14.0
+          cache: npm
+
+      # Match the release job's install policy: the artifact here is the debug
+      # APK, while CI owns lockfile reproducibility.
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if npm install --no-audit --no-fund; then
+              exit 0
+            fi
+            rm -rf node_modules
+            echo "npm install failed on attempt $attempt"
+            sleep 30
+          done
+          exit 1
+
+      - name: Build the web bundle
+        env:
+          CESIUM_ION_TOKEN: ${{ vars.CESIUM_ION_TOKEN }}
+          GOOGLE_MAPS_API_KEY: ${{ vars.GOOGLE_MAPS_API_KEY }}
+        run: npm run build
+
+      - name: Bundle the build into the Android assets
+        run: |
+          set -euo pipefail
+          rm -rf android/app/src/main/assets/www
+          mkdir -p android/app/src/main/assets/www
+          cp -R dist/. android/app/src/main/assets/www/
+          test -f android/app/src/main/assets/www/index.html
+
+      - name: Use JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Build the debug variant so a pull request proves the Java and resource
+      # changes without the release keystore or any publication.
+      - name: Compile the debug APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Verify the debug APK exists
+        run: |
+          set -euo pipefail
+          test -f android/app/build/outputs/apk/debug/app-debug.apk
+          du -h android/app/build/outputs/apk/debug/app-debug.apk
+
   apk:
     name: Build and publish the APK
+    # A pull request compiles in the `compile` job above; only a release push or
+    # an explicit manual dispatch may write the rolling `apk-latest` release.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
