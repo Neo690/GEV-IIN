@@ -1744,6 +1744,22 @@
   "Military Flights": "军用航班",
   "Earthquakes (24h)": "地震（24 小时）",
   "Conflict events (7d)": "冲突事件（7 天）",
+  "GDELT events (1h)": "GDELT 事件（1 小时）",
+  "Material conflict": "物质冲突",
+  "Verbal conflict": "言语冲突",
+  "Material cooperation": "物质合作",
+  "Verbal cooperation": "言语合作",
+  "Last hour": "最近一小时",
+  "GDELT feed unavailable": "GDELT 数据源不可用",
+  "Latest GDELT events": "最新 GDELT 事件",
+  "Top {shown} of {total}": "前 {shown} / {total}",
+  "Cached": "已缓存",
+  "{count} files missing": {
+    "other": "缺少 {count} 个文件"
+  },
+  "{count} mentions": {
+    "other": "{count} 次提及"
+  },
   "Insider filings (Form 4)": "内部人申报（Form 4）",
   "Earthquakes (EMSC)": "地震（EMSC）",
   "Satellites": "卫星",

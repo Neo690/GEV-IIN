@@ -43,7 +43,7 @@ const classify = (id, state, options = {}) =>
 test('the keyless manifest is valid and covers the temporary live set', () => {
   const validation = validateKeylessManifest();
   assert.equal(validation.ok, true, validation.errors.join('\n'));
-  assert.equal(KEYLESS_LAYERS.length, 15);
+  assert.equal(KEYLESS_LAYERS.length, 16);
   assert.deepEqual(
     KEYLESS_LAYERS.map((entry) => entry.id),
     [
@@ -62,6 +62,7 @@ test('the keyless manifest is valid and covers the temporary live set', () => {
       'military',
       'fire-perimeters',
       'bikeshare',
+      'gdelt',
     ],
   );
 });
@@ -69,8 +70,8 @@ test('the keyless manifest is valid and covers the temporary live set', () => {
 test('the keyless inventory is derived from key declarations and fully decided', () => {
   const inventory = validateKeylessInventory();
   assert.equal(inventory.ok, true, inventory.errors.join('\n'));
-  assert.equal(inventory.keylessIds.length, 50);
-  assert.equal(inventory.included, 15);
+  assert.equal(inventory.keylessIds.length, 51);
+  assert.equal(inventory.included, 16);
   assert.equal(inventory.excluded, 35);
   assert.deepEqual(
     inventory.keylessIds,
@@ -103,7 +104,7 @@ test('the keyless inventory is derived from key declarations and fully decided',
 });
 
 test('the keyless canary contract cannot silently shrink', () => {
-  assert.equal(KEYLESS_CANARY_CONTRACT.includedMin, 15);
+  assert.equal(KEYLESS_CANARY_CONTRACT.includedMin, 16);
   assert.equal(KEYLESS_CANARY_CONTRACT.excludedMax, 35);
 
   // Moving a live layer to the exclusion column would leave the canary

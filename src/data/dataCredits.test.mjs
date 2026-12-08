@@ -46,6 +46,13 @@ test('ACLED is credited by full name and links its source', () => {
   assert.match(credit.html, /href="https:\/\/acleddata\.com"/);
 });
 
+test('GDELT is credited for the event layer and links its terms', () => {
+  const credit = DATA_CREDITS.find((entry) => entry.key === 'gdelt');
+  assert.ok(credit, 'GDELT events must carry a GDELT credit');
+  assert.match(credit.html, /GDELT/);
+  assert.match(credit.html, /gdeltproject\.org/);
+});
+
 test('OpenStreetMap has one generic data credit with separate tile and names distributors', () => {
   const osm = DATA_CREDITS.filter((entry) =>
     entry.html.includes('openstreetmap.org/copyright'),

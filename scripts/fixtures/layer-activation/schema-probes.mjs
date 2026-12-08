@@ -37,6 +37,7 @@ export const FIXTURE_SCHEMA_PROBES = Object.freeze({
     },
   ],
   conflicts: [{ variant: 'default', url: 'http://127.0.0.1/api/conflicts' }],
+  gdelt: [{ variant: 'default', url: 'http://127.0.0.1/api/gdelt' }],
   insider: [{ variant: 'default', url: 'http://127.0.0.1/api/insider' }],
   radiation: [{ variant: 'default', url: 'http://127.0.0.1/api/radiation' }],
   'space-weather': [

@@ -657,6 +657,12 @@ const layers = [
     noQuery: 'the deadliest events are listed in the layer panel',
   },
   {
+    id: 'gdelt',
+    aliases: ['gdelt', 'global events', 'media events', 'news events'],
+    context: false,
+    noQuery: 'the latest events are listed in the layer panel',
+  },
+  {
     id: 'insider',
     aliases: ['insider filings', 'form 4', 'sec filings'],
     context: false,

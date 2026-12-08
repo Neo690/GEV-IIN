@@ -517,6 +517,28 @@
   "Military Flights": "Военные рейсы",
   "Earthquakes (24h)": "Землетрясения (24 ч)",
   "Conflict events (7d)": "События конфликтов (7 дн.)",
+  "GDELT events (1h)": "События GDELT (1 ч)",
+  "Material conflict": "Материальный конфликт",
+  "Verbal conflict": "Вербальный конфликт",
+  "Material cooperation": "Материальное сотрудничество",
+  "Verbal cooperation": "Вербальное сотрудничество",
+  "Last hour": "Последний час",
+  "GDELT feed unavailable": "Лента GDELT недоступна",
+  "Latest GDELT events": "Последние события GDELT",
+  "Top {shown} of {total}": "Топ {shown} из {total}",
+  "Cached": "Из кэша",
+  "{count} files missing": {
+    "one": "{count} файл отсутствует",
+    "few": "{count} файла отсутствуют",
+    "many": "{count} файлов отсутствуют",
+    "other": "{count} файла отсутствуют"
+  },
+  "{count} mentions": {
+    "one": "{count} упоминание",
+    "few": "{count} упоминания",
+    "many": "{count} упоминаний",
+    "other": "{count} упоминания"
+  },
   "Insider filings (Form 4)": "Отчёты инсайдеров (Form 4)",
   "Earthquakes (EMSC)": "Землетрясения (EMSC)",
   "Satellites": "Спутники",
