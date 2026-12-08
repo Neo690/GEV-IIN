@@ -925,6 +925,7 @@
   "src/layers/gdelt/records.js",
   "src/layers/gdelt/source.js",
   "src/layers/gdelt/feed.js",
+  "src/layers/gdelt/feed.test.mjs",
   "src/layers/gdelt/zip.js",
   "src/layers/gdelt/records.test.mjs",
   "src/layers/gdelt/source.test.mjs",
