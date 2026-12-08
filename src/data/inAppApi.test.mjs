@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { deflateRawSync } from 'node:zlib';
 import { PbfWriter } from 'pbf';
 
@@ -29,6 +30,7 @@ import {
   installInAppApi,
 } from './inAppApi.js';
 import { GNSS_CLASSIFIER } from '../layers/gnss/records.js';
+import { WOSTRAHLUNG_FEEDS } from '../layers/radiation/records.js';
 
 const NOW = Date.UTC(2026, 9, 23, 18, 0, 0);
 const shell = {
@@ -697,7 +699,7 @@ test('radiationResponse aggregates public radiation networks and handles failure
   assert.equal(body.fetchedAt, clock);
   assert.equal(body.stations.length, 1);
   assert.equal(body.stations[0].network, 'bfs');
-  assert.equal(body.sources.length, 4);
+  assert.equal(body.sources.length, 5);
   assert.equal(body.sources.find((s) => s.id === 'bfs').ok, true);
   assert.equal(body.sources.find((s) => s.id === 'canada').ok, false);
 });
@@ -709,6 +711,172 @@ test('radiationResponse returns 503 when all networks and space data fail', asyn
   assert.equal(response.status, 503);
   const body = await response.json();
   assert.equal(body.error, 'radiation_unavailable');
+});
+
+test('radiationResponse keeps one Wostrahlung feed when the other fails', async () => {
+  const clock = Date.UTC(2026, 11, 8, 12, 0, 0);
+  const eu = {
+    unit: 'µSv/h',
+    stations: [
+      {
+        id: 'FI-1',
+        name: 'Helsinki',
+        cc: 'FI',
+        src: 'fi',
+        lat: 60.17,
+        lon: 24.93,
+        v: 0.108,
+        ts: '2026-12-08T11:20:00Z',
+      },
+    ],
+  };
+  const us = {
+    unit: 'µSv/h',
+    stations: [
+      {
+        id: 'US-1',
+        name: 'Anchorage, AK',
+        cc: 'US',
+        lat: 61.2,
+        lon: -149.9,
+        v: 0.033,
+        ts: '2026-12-08T08:33:00Z',
+      },
+    ],
+  };
+  const answer = (usFails) =>
+    radiationResponse({
+      now: () => clock,
+      upstream: async (url) => {
+        const decoded = decodeURIComponent(url);
+        if (decoded.includes('wostrahlung.de/api/eu'))
+          return new Response(JSON.stringify(eu), { status: 200 });
+        if (decoded.includes('wostrahlung.de/api/us'))
+          return usFails
+            ? new Response('down', { status: 502 })
+            : new Response(JSON.stringify(us), { status: 200 });
+        return new Response('error', { status: 502 });
+      },
+    });
+
+  const full = await (await answer(false)).json();
+  const rows = full.stations.filter((row) => row.network === 'wostrahlung');
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.origin]),
+    [
+      ['FI-1', 'STUK'],
+      ['US-1', 'EPA RadNet'],
+    ],
+  );
+  assert.equal(full.sources.find((s) => s.id === 'wostrahlung').count, 2);
+
+  const partialResponse = await answer(true);
+  assert.equal(partialResponse.headers.get('X-Data-Degraded'), 'true');
+  const partial = await partialResponse.json();
+  const source = partial.sources.find((s) => s.id === 'wostrahlung');
+  assert.equal(source.ok, true);
+  assert.equal(source.partial, true);
+  assert.equal(source.count, 1);
+  assert.deepEqual(
+    partial.stations
+      .filter((row) => row.network === 'wostrahlung')
+      .map((row) => row.id),
+    ['FI-1'],
+  );
+});
+
+test('radiationResponse marks a capped Wostrahlung feed', async () => {
+  const many = {
+    unit: 'µSv/h',
+    stations: Array.from({ length: 205 }, (_, index) => ({
+      id: `US-${index}`,
+      cc: 'US',
+      lat: 30 + index / 1000,
+      lon: -100,
+      v: 0.05,
+      ts: '2026-12-08T11:20:00Z',
+    })),
+  };
+  const response = await radiationResponse({
+    now: () => Date.parse('2026-12-08T12:00:00Z'),
+    upstream: async (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('wostrahlung.de/api/us'))
+        return new Response(JSON.stringify(many), { status: 200 });
+      return new Response('error', { status: 502 });
+    },
+  });
+  const body = await response.json();
+  const source = body.sources.find((s) => s.id === 'wostrahlung');
+  assert.equal(source.count, 200);
+  assert.equal(source.truncated, true);
+});
+
+test('radiationResponse marks the networks the global budget cuts', async () => {
+  const clock = Date.parse('2026-12-08T12:00:00Z');
+  const bfs = {
+    type: 'FeatureCollection',
+    features: Array.from({ length: 4000 }, (_, index) => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [10 + index / 100, 50] },
+      properties: {
+        kenn: `bfs-${index}`,
+        name: `Station ${index}`,
+        value: 0.1,
+        end_measure: '2026-12-08T11:00:00Z',
+      },
+    })),
+  };
+  const safecast = Array.from({ length: 1500 }, (_, index) => ({
+    id: 100000 + index,
+    value: 334,
+    unit: 'cpm',
+    latitude: 40 + index / 1000,
+    longitude: 5,
+    captured_at: '2026-12-08T11:00:00Z',
+  }));
+  const response = await radiationResponse({
+    now: () => clock,
+    upstream: async (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('imis.bfs.de'))
+        return new Response(JSON.stringify(bfs), { status: 200 });
+      if (decoded.includes('api.safecast.org'))
+        return new Response(JSON.stringify(safecast), { status: 200 });
+      return new Response('error', { status: 502 });
+    },
+  });
+  const body = await response.json();
+
+  assert.equal(body.stations.length, 5000);
+  const byId = (id) => body.sources.find((s) => s.id === id);
+  assert.equal(
+    byId('safecast').count,
+    1000,
+    'the budget ran out inside Safecast',
+  );
+  assert.equal(byId('safecast').truncated, true);
+  assert.equal(
+    byId('bfs').truncated,
+    undefined,
+    'the first network kept every row',
+  );
+});
+
+test('the packaged shells relay the host the Wostrahlung feeds read', () => {
+  const host = new URL(WOSTRAHLUNG_FEEDS[0].url).hostname;
+  for (const file of [
+    new URL('../../ios/GodsEyeView/LiveApi.swift', import.meta.url),
+    new URL(
+      '../../android/app/src/main/java/com/godseye/view/LiveApi.java',
+      import.meta.url,
+    ),
+  ]) {
+    assert.ok(
+      readFileSync(file, 'utf8').includes(`"${host}"`),
+      `${file.pathname} must allowlist ${host}`,
+    );
+  }
 });
 
 test('the iOS loopback origin gets the same in-page routes', async () => {

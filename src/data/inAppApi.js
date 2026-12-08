@@ -23,11 +23,14 @@ import { msg } from '../i18n/marker.js';
 import {
   MAX_STATIONS as RADIATION_MAX_STATIONS,
   SAFECAST_MAX_AGE_MS,
+  WOSTRAHLUNG_FEEDS,
+  dedupeStations,
   normalizeBfsSnapshot,
   normalizeCanadaSnapshot,
   normalizeRadmonSnapshot,
   normalizeSafecastSnapshot,
   normalizeSpaceReadings,
+  normalizeWostrahlungSnapshot,
 } from '../layers/radiation/records.js';
 import {
   geomagneticLevel,
@@ -980,7 +983,8 @@ const KP_URL = 'https://services.swpc.noaa.gov/json/planetary_k_index_1m.json';
 
 /**
  * `/api/radiation` — ambient dose-rate networks (BfS, Health Canada, Safecast,
- * radmon.org) plus NOAA SWPC space weather readings, normalized for the layer.
+ * radmon.org, Wostrahlung) plus NOAA SWPC space weather readings, normalized
+ * for the layer.
  *
  * uRADMonitor answers only the units of one account, through two account
  * headers. The shell's relay cannot attach them, but the service allows this
@@ -1053,8 +1057,38 @@ export async function radiationResponse({
         normalizeUradmonitorSnapshot(payload, { now: clock }),
     });
 
+  // The aggregator goes last: a station it relays from a primary network is
+  // then dropped in favour of the operator's own reading.
+  networks.push({
+    id: 'wostrahlung',
+    feeds: WOSTRAHLUNG_FEEDS,
+    decode: normalizeWostrahlungSnapshot,
+  });
+
   const results = await Promise.allSettled(
     networks.map(async (net) => {
+      if (net.feeds) {
+        // One region's outage must not take its sibling down.
+        const feeds = await Promise.allSettled(
+          net.feeds.map(async (feed) => {
+            const payload = await readJson(feed.url, net.headers);
+            const rows = net.decode(payload, clock);
+            if (!rows) throw new Error('invalid_snapshot');
+            return {
+              rows: rows.slice(0, feed.limit),
+              truncated: rows.length > feed.limit,
+            };
+          }),
+        );
+        const answered = feeds.filter((feed) => feed.status === 'fulfilled');
+        if (!answered.length) throw new Error('upstream_unavailable');
+        return {
+          id: net.id,
+          rows: answered.flatMap((feed) => feed.value.rows),
+          partial: answered.length < feeds.length,
+          truncated: answered.some((feed) => feed.value.truncated),
+        };
+      }
       const payload = await readJson(net.url, net.headers);
       const rows = net.decode(payload, clock);
       if (!rows) throw new Error('invalid_snapshot');
@@ -1071,20 +1105,31 @@ export async function radiationResponse({
     kp: kp.status === 'fulfilled' ? kp.value : undefined,
   });
 
-  const stations = [];
+  const merged = dedupeStations(
+    results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value.rows : [],
+    ),
+  );
+  const before = new Map();
+  for (const station of merged)
+    before.set(station.network, (before.get(station.network) || 0) + 1);
+  const stations = merged.slice(0, RADIATION_MAX_STATIONS);
+  const counts = new Map();
+  for (const station of stations)
+    counts.set(station.network, (counts.get(station.network) || 0) + 1);
   const sources = [];
 
   for (let i = 0; i < networks.length; i++) {
     const net = networks[i];
     const res = results[i];
     if (res.status === 'fulfilled') {
-      const rows = res.value.rows;
-      const room = Math.max(0, RADIATION_MAX_STATIONS - stations.length);
-      if (room > 0) stations.push(...rows.slice(0, room));
+      const cut = (before.get(net.id) || 0) > (counts.get(net.id) || 0);
       sources.push({
         id: net.id,
         ok: true,
-        count: rows.length,
+        count: counts.get(net.id) || 0,
+        ...(res.value.partial ? { partial: true } : {}),
+        ...(res.value.truncated || cut ? { truncated: true } : {}),
         fetchedAt: clock,
       });
     } else {
@@ -1101,7 +1146,7 @@ export async function radiationResponse({
     return jsonResponse(503, { error: 'radiation_unavailable' });
   }
 
-  const degraded = sources.some((s) => !s.ok);
+  const degraded = sources.some((s) => !s.ok || s.partial);
   return jsonResponse(
     200,
     {

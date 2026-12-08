@@ -3,11 +3,11 @@ import { msg, t } from '../../i18n/index.js';
 import { translateFeedError } from '../../ui/statusText.js';
 import {
   DOSE_BANDS,
-  RADIATION_NETWORKS,
   READING_LABEL_LIMIT,
   SPACE_BANDS,
   doseBand,
   formatDose,
+  readingLabel,
   readingsInView,
   selectReadingCohort,
 } from './records.js';
@@ -133,6 +133,7 @@ export function createRadiationLayer({ source, overlayHost = null } = {}) {
           properties: {
             network: station.network,
             stationName: station.name,
+            origin: station.origin || null,
             usvh: station.usvh,
             at: station.at,
             estimated: Boolean(station.estimated),
@@ -175,7 +176,8 @@ export function createRadiationLayer({ source, overlayHost = null } = {}) {
     id: 'radiation',
     name: 'Radiation',
     icon: '☢',
-    source: 'BfS ODL · Health Canada · Safecast · radmon.org · uRADMonitor',
+    source:
+      'BfS ODL · Health Canada · Safecast · radmon.org · uRADMonitor · wostrahlung.de',
     updateInterval: 600_000,
 
     init(viewer) {
@@ -292,15 +294,12 @@ export function createRadiationLayer({ source, overlayHost = null } = {}) {
           ordered: false,
           ariaLabel: t('Highest radiation readings in view'),
           items: inView.map((station, index) => {
-            const network = RADIATION_NETWORKS[station.network];
             const band = doseBand(station.usvh);
             return {
               id: `${station.network}:${station.id}`,
               ordinal: index + 1,
               lead: `${formatDose(station.usvh)} µSv/h`,
-              text: [station.name || network?.label || station.network]
-                .concat(network && station.name ? [network.label] : [])
-                .join(' · '),
+              text: readingLabel(station),
               accent: band?.color,
             };
           }),
@@ -327,6 +326,7 @@ export function createRadiationLayer({ source, overlayHost = null } = {}) {
         id: `${station.network}:${station.id}`,
         network: station.network,
         name: station.name,
+        ...(station.origin ? { origin: station.origin } : {}),
         lat: station.lat,
         lon: station.lon,
         usvh: station.usvh,

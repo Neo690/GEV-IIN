@@ -69,7 +69,7 @@
     "radiation": {
       "fixtures": ["radiation"],
       "data": { "kind": "count", "min": 1 },
-      "credit": "BfS|Health Canada|Safecast|radmon"
+      "credit": "BfS|Health Canada|Safecast|radmon|wostrahlung"
     },
     "space-weather": {
       "fixtures": ["space-weather"],

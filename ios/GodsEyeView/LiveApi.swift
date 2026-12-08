@@ -106,11 +106,13 @@ struct LiveApi {
     "api.entur.io",
     // Re:Earth point heights: the terrain the vehicles and floors stand on.
     "terrain.reearth.land",
-    // Radiation networks (BfS, Health Canada, Safecast, Radmon, NOAA SWPC).
+    // Radiation networks (BfS, Health Canada, Safecast, Radmon, Wostrahlung,
+    // NOAA SWPC).
     "www.imis.bfs.de",
     "maps-cartes.services.geo.ca",
     "api.safecast.org",
     "radmon.org",
+    "wostrahlung.de",
     "services.swpc.noaa.gov",
   ]
 
