@@ -269,6 +269,54 @@ function eventType(eventRootCode) {
   );
 }
 
+/** One normalized event shape, shared by the export and proxy paths. */
+function mapEventRow({
+  stableId,
+  lat,
+  lon,
+  timeMs,
+  eventDayMs,
+  eventCode,
+  eventRootCode,
+  quadClass,
+  type,
+  subType,
+  actors,
+  country,
+  geoName,
+  geoPrecision,
+  mentions,
+  sources,
+  articles,
+  tone,
+  goldstein,
+  sourceUrl,
+}) {
+  return {
+    stableId,
+    provider: GDELT_PROVIDER,
+    lat,
+    lon,
+    timeMs,
+    eventDayMs,
+    eventCode,
+    eventRootCode,
+    quadClass,
+    type,
+    subType,
+    actors,
+    country,
+    geoName,
+    geoPrecision,
+    mentions,
+    sources,
+    articles,
+    tone,
+    goldstein,
+    sourceUrl,
+  };
+}
+
 function keepBetter(rowsById, row) {
   const previous = rowsById.get(row.stableId);
   if (!previous) {
@@ -356,36 +404,33 @@ export function normalizeGdeltExportRows(
       ? `gdelt:${explicitId}`
       : fallbackStableId(raw, geo, timeMs);
 
-    keepBetter(rowsById, {
-      stableId,
-      provider: GDELT_PROVIDER,
-      lat: geo.lat,
-      lon: geo.lon,
-      timeMs,
-      eventDayMs: parseGdeltDay(raw[COL.day]),
-      eventCode,
-      eventRootCode,
-      quadClass,
-      type: eventType(eventRootCode),
-      subType: eventCode,
-      actors: joinActors(actor1, actor2),
-      country: readCountry(raw),
-      geoName: geo.name,
-      geoPrecision: geo.precision,
-      mentions: asCount(raw[COL.mentions]),
-      sources: asCount(raw[COL.sources]),
-      articles: asCount(raw[COL.articles]),
-      tone: asFinite(raw[COL.tone]),
-      goldstein: asFinite(raw[COL.goldstein]),
-      sourceUrl: asText(raw[COL.sourceUrl]),
-    });
+    keepBetter(
+      rowsById,
+      mapEventRow({
+        stableId,
+        lat: geo.lat,
+        lon: geo.lon,
+        timeMs,
+        eventDayMs: parseGdeltDay(raw[COL.day]),
+        eventCode,
+        eventRootCode,
+        quadClass,
+        type: eventType(eventRootCode),
+        subType: eventCode,
+        actors: joinActors(actor1, actor2),
+        country: readCountry(raw),
+        geoName: geo.name,
+        geoPrecision: geo.precision,
+        mentions: asCount(raw[COL.mentions]),
+        sources: asCount(raw[COL.sources]),
+        articles: asCount(raw[COL.articles]),
+        tone: asFinite(raw[COL.tone]),
+        goldstein: asFinite(raw[COL.goldstein]),
+        sourceUrl: asText(raw[COL.sourceUrl]),
+      }),
+    );
   }
   return { ...finalize(rowsById, maxEvents), dropped };
-}
-
-function normalizedQuadClass(value) {
-  const quad = asFinite(value);
-  return quad === 1 || quad === 2 || quad === 3 || quad === 4 ? quad : 0;
 }
 
 function prefixedId(value) {
@@ -428,31 +473,33 @@ export function normalizeGdeltSnapshot(
       dropped += 1;
       continue;
     }
-    const quadClass = normalizedQuadClass(raw.quadClass);
+    const quadClass = readQuadClass(raw.quadClass);
     const eventRootCode = asText(raw.eventRootCode);
-    keepBetter(rowsById, {
-      stableId,
-      provider: GDELT_PROVIDER,
-      lat,
-      lon,
-      timeMs,
-      eventDayMs: asFinite(raw.eventDayMs),
-      eventCode: asText(raw.eventCode) ?? asText(raw.subType),
-      eventRootCode,
-      quadClass,
-      type: asText(raw.type) ?? eventType(eventRootCode),
-      subType: asText(raw.subType) ?? asText(raw.eventCode),
-      actors: asText(raw.actors),
-      country: asText(raw.country),
-      geoName: asText(raw.geoName),
-      geoPrecision: asText(raw.geoPrecision),
-      mentions: asCount(raw.mentions),
-      sources: asCount(raw.sources),
-      articles: asCount(raw.articles),
-      tone: asFinite(raw.tone),
-      goldstein: asFinite(raw.goldstein),
-      sourceUrl: asText(raw.sourceUrl),
-    });
+    keepBetter(
+      rowsById,
+      mapEventRow({
+        stableId,
+        lat,
+        lon,
+        timeMs,
+        eventDayMs: asFinite(raw.eventDayMs),
+        eventCode: asText(raw.eventCode) ?? asText(raw.subType),
+        eventRootCode,
+        quadClass,
+        type: asText(raw.type) ?? eventType(eventRootCode),
+        subType: asText(raw.subType) ?? asText(raw.eventCode),
+        actors: asText(raw.actors),
+        country: asText(raw.country),
+        geoName: asText(raw.geoName),
+        geoPrecision: asText(raw.geoPrecision),
+        mentions: asCount(raw.mentions),
+        sources: asCount(raw.sources),
+        articles: asCount(raw.articles),
+        tone: asFinite(raw.tone),
+        goldstein: asFinite(raw.goldstein),
+        sourceUrl: asText(raw.sourceUrl),
+      }),
+    );
   }
   if (rowsById.size === 0) return null;
   return { ...finalize(rowsById, maxEvents), dropped };

@@ -33,7 +33,6 @@ export function createGdeltLayer({ source } = {}) {
   let _request = null;
   let _dataSource = null;
   let _rows = [];
-  let _count = 0;
   let _lastUpdate = null;
   let _generatedAt = null;
   let _windowStart = null;
@@ -81,7 +80,6 @@ export function createGdeltLayer({ source } = {}) {
       _dataSource.show = false;
       viewer.dataSources.add(_dataSource);
       _rows = [];
-      _count = 0;
       _lastUpdate = null;
       _generatedAt = null;
       _windowStart = null;
@@ -182,7 +180,6 @@ export function createGdeltLayer({ source } = {}) {
         _dataSource.entities.removeAll();
         for (const entity of nextEntities) _dataSource.entities.add(entity);
         _rows = validRows;
-        _count = nextEntities.length;
         _lastUpdate = Date.now();
         _generatedAt = Number.isFinite(snapshot?.generatedAt)
           ? snapshot.generatedAt
@@ -209,7 +206,7 @@ export function createGdeltLayer({ source } = {}) {
           ? snapshot.totalRows
           : rows.length;
         _dropped = Number.isFinite(snapshot?.dropped) ? snapshot.dropped : 0;
-        console.log(`[Data:Gdelt] Updated: ${_count} events`);
+        console.log(`[Data:Gdelt] Updated: ${_rows.length} events`);
         notify();
         return true;
       } catch (error) {
@@ -236,7 +233,6 @@ export function createGdeltLayer({ source } = {}) {
       _viewer = null;
       _enabled = false;
       _rows = [];
-      _count = 0;
       _lastUpdate = null;
       _generatedAt = null;
       _windowStart = null;
@@ -301,16 +297,17 @@ export function createGdeltLayer({ source } = {}) {
     },
 
     getRowControls() {
+      const count = _rows.length;
       const truncatedText =
-        _truncated && _uniqueRows > _count
+        _truncated && _uniqueRows > count
           ? t('Top {shown} of {total}', {
-              shown: _count,
+              shown: count,
               total: _uniqueRows,
             })
           : null;
       const statusText = _lastError
         ? msg('GDELT feed unavailable')
-        : (truncatedText ?? tn(_count, '{count} event', '{count} events'));
+        : (truncatedText ?? tn(count, '{count} event', '{count} events'));
       const coverage = [];
       if (_missingFiles > 0)
         coverage.push(
@@ -338,7 +335,7 @@ export function createGdeltLayer({ source } = {}) {
 
     getStats() {
       return {
-        count: _count,
+        count: _rows.length,
         lastUpdate: _lastUpdate,
         generatedAt: _generatedAt,
         windowStart: _windowStart,
@@ -368,7 +365,7 @@ export function createGdeltLayer({ source } = {}) {
       return {
         id: layer.id,
         enabled: _enabled,
-        count: _count,
+        count: _rows.length,
         lastUpdate: _lastUpdate,
         generatedAt: _generatedAt,
         windowStart: _windowStart,
