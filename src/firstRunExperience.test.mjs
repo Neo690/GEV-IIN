@@ -1061,11 +1061,12 @@ test('the voice TOOL SCHEMA matches the pinned contract — the mission mapping 
   // with its own aliases and noQuery hint. GhostMaps adds its generated layer
   // enum value and spoken aliases on top of both, and OSM Places does the same.
   // The conflict-events, insider and device-sweep layers add their own aliases
-  // and noQuery hints to the generated layer enums.
-  assert.equal(block.length, 33295, 'serialized tool schema length drifted');
+  // and noQuery hints to the generated layer enums. The GDELT event layer
+  // adds its generated layer enum value and its own aliases and noQuery hint.
+  assert.equal(block.length, 33338, 'serialized tool schema length drifted');
   assert.equal(
     crypto.createHash('sha256').update(block).digest('hex'),
-    '30d8e822d486219dac3c6440d97d68ebb8831e13064919ca3f9718b567eb1358',
+    'a377618c61928cf23c95f2f708d93922afecf14af5e3c807e463e29e1b04a0c4',
     'the first-run missions must ride EXISTING tools: no schema edit, no cache bust',
   );
   const instructions = fs.readFileSync(
