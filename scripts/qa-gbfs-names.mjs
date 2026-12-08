@@ -201,10 +201,25 @@ try {
   const clickPoint = await page.evaluate(() => {
     window.__qaPainted = [];
     const { viewer } = window.__godsEyeView;
-    const Cartesian3 = viewer.camera.position.constructor;
-    const point = viewer.scene.cartesianToCanvasCoordinates(
-      Cartesian3.fromDegrees(-97.7469, 30.2681),
-    );
+    // Click the station's rendered primitive, not its lon/lat at height 0:
+    // terrain-clamped dots are ~120 m above the ellipsoid at Austin and a
+    // ground-level click misses them at this camera distance.
+    let stationPosition = null;
+    for (let i = 0; i < viewer.scene.primitives.length; i += 1) {
+      const collection = viewer.scene.primitives.get(i);
+      if (!collection?.get || !collection?.length) continue;
+      for (let j = 0; j < collection.length; j += 1) {
+        const primitive = collection.get(j);
+        if (primitive?.id === 'austin-capmetro:english') {
+          stationPosition = primitive.position;
+          break;
+        }
+      }
+      if (stationPosition) break;
+    }
+    if (!stationPosition)
+      throw new Error('english station primitive not found');
+    const point = viewer.scene.cartesianToCanvasCoordinates(stationPosition);
     const rect = viewer.scene.canvas.getBoundingClientRect();
     return { x: rect.left + point.x, y: rect.top + point.y };
   });

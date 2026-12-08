@@ -199,6 +199,9 @@ export function createIngestion({
       );
 
       layerState._count = layerState._stationRenderMap.size;
+      // Terrain may have finished loading after the points were first drawn.
+      // Re-check them on each poll as well as through the startup retries.
+      parts.rendering.refreshStationHeights();
       // Freshness advances only on a poll that actually refreshed a city.
       if (refreshed && layerState._count > 0)
         layerState._lastUpdate = Date.now();

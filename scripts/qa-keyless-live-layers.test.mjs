@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   APPLICATION_LAYER_METADATA,
@@ -12,15 +13,32 @@ import {
 import {
   KEYED_LAYERS,
   KEYLESS_CANARY_CONTRACT,
+  redactReport,
+  redactSecrets,
   KEYLESS_CANARY_DECISIONS,
   KEYLESS_LAYERS,
+  activationFailure,
+  activationFailureForLayer,
+  applyParamsCheck,
+  buildLayerResult,
   classifyLayerOutcome,
   confirmDirectProviderOutage,
   directProviderProbeVerdict,
+  enableLayer,
   isCredentialFailure,
+  paramsMatch,
+  readLayerParams,
+  runLayerWithRetry,
+  shouldRetryTimedOutVerdict,
+  validateKeyedCoverage,
   validateKeylessInventory,
   validateKeylessManifest,
 } from './qa-keyless-live-layers.mjs';
+import {
+  REGIONS,
+  applyKeyedWorkflow,
+  validateKeyedWorkflowManifest,
+} from './keyed-live-layers-workflow.mjs';
 
 const catalogIds = new Set(APPLICATION_LAYER_METADATA.map(({ id }) => id));
 const localOnlyIds = new Set(LOCAL_ONLY_LAYER_METADATA.map(({ id }) => id));
@@ -29,6 +47,18 @@ const keyedEnvById = new Map(
 );
 
 const layer = (id) => KEYLESS_LAYERS.find((entry) => entry.id === id);
+const fakePage = (manager) => ({
+  evaluate: async (fn, arg) => {
+    const previous = globalThis.window;
+    globalThis.window = { __godsEyeView: { dataManager: manager } };
+    try {
+      return await fn(arg);
+    } finally {
+      if (previous === undefined) delete globalThis.window;
+      else globalThis.window = previous;
+    }
+  },
+});
 const snapshot = (overrides = {}) => ({
   exists: true,
   enabled: true,
@@ -39,6 +69,22 @@ const snapshot = (overrides = {}) => ({
 });
 const classify = (id, state, options = {}) =>
   classifyLayerOutcome({ layer: layer(id), snapshot: state, ...options });
+const timedOutAttempt = (overrides = {}) => ({
+  snapshot: { stats: { count: 0 } },
+  verdict: {
+    status: 'FAIL',
+    reason: 'timed out after 45164ms with count=0',
+    count: 0,
+    timedOut: true,
+  },
+  teardown: { ok: true },
+  ...overrides,
+});
+const passedAttempt = (count = 22) => ({
+  snapshot: { stats: { count } },
+  verdict: { status: 'PASS', reason: `count ${count} >= 1`, count },
+  teardown: { ok: true },
+});
 
 test('the keyless manifest is valid and covers the temporary live set', () => {
   const validation = validateKeylessManifest();
@@ -144,15 +190,76 @@ test('a new keyless layer without a canary decision fails closed', () => {
   );
 });
 
-test('declaring a required key moves a new layer out of the keyless inventory', () => {
+test('a required key needs an explicit keyed canary decision', () => {
   const layers = [...APPLICATION_LAYER_METADATA, { id: 'new-keyed-layer' }];
   const declarations = {
     ...LAYER_KEY_DECLARATIONS,
     'new-keyed-layer': { keys: ['firms'], required: true },
   };
-  const inventory = validateKeylessInventory({ layers, declarations });
-  assert.equal(inventory.ok, true, inventory.errors.join('\n'));
-  assert.ok(!inventory.keylessIds.includes('new-keyed-layer'));
+
+  const missing = validateKeylessInventory({ layers, declarations });
+  assert.equal(missing.ok, false);
+  assert.ok(
+    missing.errors.some(
+      (error) =>
+        error.includes('new-keyed-layer') &&
+        error.includes('no keyed canary entry or motivated exemption'),
+    ),
+    missing.errors.join('\n'),
+  );
+
+  const keyedManifest = [
+    ...KEYED_LAYERS,
+    { id: 'new-keyed-layer', keyId: 'firms', env: ['FIRMS_MAP_KEY'] },
+  ];
+  const included = validateKeylessInventory({
+    layers,
+    declarations,
+    keyedManifest,
+  });
+  assert.equal(included.ok, true, included.errors.join('\n'));
+  assert.ok(!included.keylessIds.includes('new-keyed-layer'));
+
+  const exempted = validateKeylessInventory({
+    layers,
+    declarations,
+    keyedExemptions: {
+      'new-keyed-layer':
+        'The provider cannot be exercised without a contract we do not have.',
+    },
+  });
+  assert.equal(exempted.ok, true, exempted.errors.join('\n'));
+
+  const blank = validateKeylessInventory({
+    layers,
+    declarations,
+    keyedExemptions: { 'new-keyed-layer': '   ' },
+  });
+  assert.equal(blank.ok, false);
+  assert.ok(
+    blank.errors.some(
+      (error) =>
+        error.includes('new-keyed-layer') &&
+        error.includes('no keyed canary entry or motivated exemption'),
+    ),
+    blank.errors.join('\n'),
+  );
+});
+
+test('removing AIS from the keyed manifest fails validation', () => {
+  const keyedManifest = KEYED_LAYERS.filter(
+    ({ id }) => id !== 'ais-live-vessels',
+  );
+  const inventory = validateKeylessInventory({ keyedManifest });
+  assert.equal(inventory.ok, false);
+  assert.ok(
+    inventory.errors.some(
+      (error) =>
+        error.includes('ais-live-vessels') &&
+        error.includes('no keyed canary entry or motivated exemption'),
+    ),
+    inventory.errors.join('\n'),
+  );
 });
 
 test('a decision for a keyed layer is rejected as stale', () => {
@@ -190,7 +297,13 @@ test('the keyed manifest names only catalog layers and registry env vars', () =>
   assert.equal(validation.ok, true, validation.errors.join('\n'));
   assert.deepEqual(
     KEYED_LAYERS.map((entry) => entry.id),
-    ['local-firms', 'conflict-events', 'fishing-effort', 'traffic'],
+    [
+      'local-firms',
+      'conflict-events',
+      'fishing-effort',
+      'traffic',
+      'ais-live-vessels',
+    ],
   );
   for (const entry of KEYED_LAYERS) {
     assert.ok(
@@ -211,6 +324,328 @@ test('the keyed manifest names only catalog layers and registry env vars', () =>
       `${entry.id} must declare the provider route used to classify an outage`,
     );
   }
+});
+
+test('the live workflow wires every keyed secret only into the keyed preview', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/live-layers.yml', import.meta.url),
+    'utf8',
+  );
+  const between = (start, end) => {
+    const from = workflow.indexOf(start);
+    assert.ok(from >= 0, `workflow is missing ${start}`);
+    const to = workflow.indexOf(end, from);
+    assert.ok(to > from, `workflow is missing ${end} after ${start}`);
+    return workflow.slice(from, to);
+  };
+  const detection = between(
+    'Detect keyed provider secrets',
+    'Resolve layer selection',
+  );
+  const keylessPreview = between(
+    'Start keyless preview',
+    'Keyless live layer gate',
+  );
+  const keyedPreview = between('Start keyed preview', 'Keyed live layer gate');
+
+  assert.doesNotMatch(
+    keylessPreview,
+    /\$\{\{\s*secrets\./,
+    'the keyless preview must never receive provider secrets',
+  );
+
+  // Detection reports the secret names that are set; turning those names into
+  // runnable layers is scripts/live-layer-selection.mjs's job, where a partial
+  // credential pair is a tested case instead of another shell branch.
+  for (const name of new Set(
+    KEYED_LAYERS.flatMap((layer) => layer.env ?? []),
+  )) {
+    const secret = new RegExp(`\\$\\{\\{ secrets\\.${name} \\}\\}`);
+    assert.match(
+      detection,
+      secret,
+      `${name} is not read by keyed secret detection`,
+    );
+    assert.match(
+      detection,
+      new RegExp(`if \\[ -n "\\$\\{${name}:-\\}" \\]; then add ${name}; fi`),
+      `${name} is mapped to a layer by the workflow, so a partial credential cannot be reported`,
+    );
+    assert.match(
+      keyedPreview,
+      secret,
+      `${name} is not passed to the keyed preview`,
+    );
+  }
+  assert.match(
+    detection,
+    /echo "present=\$present" >> "\$GITHUB_OUTPUT"/,
+    'detection must publish the configured secret names, not the layers',
+  );
+});
+
+const readWorkflow = () =>
+  readFileSync(
+    new URL('../.github/workflows/live-layers.yml', import.meta.url),
+    'utf8',
+  );
+
+/** Drop both generated region bodies, leaving markers and hand-written YAML. */
+const withoutGeneratedRegions = (source) => {
+  let text = source;
+  for (const region of Object.values(REGIONS)) {
+    const begin = text.indexOf(`# BEGIN GENERATED ${region}`);
+    assert.ok(begin >= 0, `workflow is missing the ${region} begin marker`);
+    const endMarker = `# END GENERATED ${region}`;
+    const end = text.indexOf(endMarker, begin);
+    assert.ok(end > begin, `workflow is missing the ${region} end marker`);
+    text = `${text.slice(0, begin)}${text.slice(end + endMarker.length)}`;
+  }
+  return text;
+};
+
+test('the workflow keyed wiring is exactly what KEYED_LAYERS generates', () => {
+  const workflow = readWorkflow();
+
+  assert.equal(
+    applyKeyedWorkflow(workflow),
+    workflow,
+    'the keyed wiring in .github/workflows/live-layers.yml no longer matches KEYED_LAYERS; run "node scripts/keyed-live-layers-workflow.mjs --write" and commit the result',
+  );
+
+  // Every provider secret the workflow touches comes out of the generated
+  // regions, so a hand-written mapping cannot reintroduce the duplicated list
+  // and the keyless preview cannot acquire a credential by accident. The
+  // repository's own token is not a provider credential and is expected.
+  assert.doesNotMatch(
+    withoutGeneratedRegions(workflow).replaceAll(
+      '${{ secrets.GITHUB_TOKEN }}',
+      '',
+    ),
+    /\$\{\{\s*secrets\./,
+    'a provider secret is wired outside the generated keyed regions',
+  );
+});
+
+test('the workflow can run one layer on dispatch without the other gate', () => {
+  const workflow = readWorkflow();
+  const between = (start, end) => {
+    const from = workflow.indexOf(start);
+    assert.ok(from >= 0, `workflow is missing ${start}`);
+    const to = workflow.indexOf(end, from);
+    assert.ok(to > from, `workflow is missing ${end} after ${start}`);
+    return workflow.slice(from, to);
+  };
+
+  assert.match(
+    between('workflow_dispatch:', 'permissions:'),
+    /layers:\n\s+description:/,
+    'the dispatch needs a layers input',
+  );
+
+  const selection = between('select:', 'live:');
+  assert.match(selection, /scripts\/live-layer-selection\.mjs/);
+  assert.match(
+    selection,
+    /--layers "\$LAYERS" --schedule "\$SCHEDULE" --present "\$PRESENT"/,
+  );
+  assert.match(selection, /SCHEDULE: \$\{\{ github\.event\.schedule \}\}/);
+  assert.match(selection, /PRESENT: \$\{\{ steps\.keys\.outputs\.present \}\}/);
+  assert.match(selection, /only: \$\{\{ steps\.selection\.outputs\.only \}\}/);
+  assert.match(
+    selection,
+    /skipped: \$\{\{ steps\.selection\.outputs\.skipped \}\}/,
+  );
+  assert.match(
+    selection,
+    /group: \$\{\{ steps\.selection\.outputs\.group \}\}/,
+  );
+
+  // The canary job waits for the resolved filter and keys its concurrency group
+  // on it, so a filtered dispatch cannot cancel the nightly run or the reverse.
+  const live = workflow.slice(workflow.indexOf('live:'));
+  assert.match(live, /needs: select/);
+  assert.match(
+    live,
+    /group: live-layer-canary-\$\{\{ needs\.select\.outputs\.group \}\}/,
+  );
+  assert.match(live, /cancel-in-progress: true/);
+  // A full run prints an empty keyless list ("no --only") but still has all
+  // keyless layers to exercise, so the job must not treat that empty list as
+  // "nothing to do". Only a filtered run with no selected gate may skip it.
+  assert.match(
+    live,
+    /needs\.select\.outputs\.filtered != 'true' \|\| needs\.select\.outputs\.keyless != '' \|\| needs\.select\.outputs\.only != ''/,
+    'a full run with no keyed credentials must still start the keyless path',
+  );
+  assert.doesNotMatch(
+    live,
+    /steps\.(selection|keys)/,
+    'the canary job must read the resolved selection from the select job',
+  );
+  assert.doesNotMatch(
+    workflow.slice(0, workflow.indexOf('jobs:')),
+    /^concurrency:/m,
+    'a fixed workflow-level concurrency group would cancel the nightly run',
+  );
+
+  // A keyless-only selection must skip both keyless steps' partner gate, and
+  // the keyless preview must still never receive a secret.
+  const keylessPreview = between(
+    'Start keyless preview',
+    'Keyless live layer gate',
+  );
+  assert.match(keylessPreview, /needs\.select\.outputs\.keyless/);
+  assert.match(
+    keylessPreview,
+    /needs\.select\.outputs\.filtered != 'true' \|\| needs\.select\.outputs\.keyless != ''/,
+    'an unfiltered run must start the keyless preview for its implicit full list',
+  );
+  assert.doesNotMatch(keylessPreview, /\$\{\{\s*secrets\./);
+
+  const keylessGate = between('Keyless live layer gate', 'Start keyed preview');
+  assert.match(keylessGate, /needs\.select\.outputs\.keyless/);
+  assert.match(keylessGate, /--only "\$KEYLESS_ONLY"/);
+
+  // The keyed path runs exactly the layers the select job resolved, so a
+  // filtered run cannot quietly start the keyed preview for other layers.
+  assert.match(
+    between('Start keyed preview', 'Keyed live layer gate'),
+    /needs\.select\.outputs\.only != ''/,
+  );
+  assert.match(
+    between('Keyed live layer gate', 'Preview server logs'),
+    /ONLY: \$\{\{ needs\.select\.outputs\.only \}\}/,
+  );
+});
+
+test('the workflow drift check catches a keyed layer missing from the wiring', () => {
+  const workflow = readWorkflow();
+
+  const added = [
+    ...KEYED_LAYERS,
+    { id: 'new-keyed-feed', keyId: 'firms', env: ['NEW_FEED_TOKEN'] },
+  ];
+  const withFeed = applyKeyedWorkflow(workflow, { manifest: added });
+  assert.notEqual(withFeed, workflow);
+  assert.match(
+    withFeed,
+    /if \[ -n "\$\{NEW_FEED_TOKEN:-\}" \]; then add NEW_FEED_TOKEN; fi/,
+  );
+  // Detection and the keyed preview each need the secret; nothing else does.
+  assert.equal(
+    withFeed.match(/NEW_FEED_TOKEN: \$\{\{ secrets\.NEW_FEED_TOKEN \}\}/g)
+      ?.length,
+    2,
+  );
+
+  const removed = applyKeyedWorkflow(workflow, {
+    manifest: KEYED_LAYERS.filter(({ id }) => id !== 'traffic'),
+  });
+  assert.doesNotMatch(removed, /add TOMTOM_API_KEY;/);
+  assert.doesNotMatch(removed, /TOMTOM_API_KEY/);
+  assert.match(removed, /add AISSTREAM_API_KEY;/);
+});
+
+test('a keyed layer that cannot be rendered into the workflow is refused', () => {
+  const workflow = readWorkflow();
+
+  const injection = [
+    ...KEYED_LAYERS,
+    { id: 'bad-id; curl attacker', env: ['TOKEN'] },
+  ];
+  const idValidation = validateKeyedWorkflowManifest(injection);
+  assert.equal(idValidation.ok, false);
+  assert.ok(
+    idValidation.errors.some((error) => error.includes('shell-safe')),
+    idValidation.errors.join('\n'),
+  );
+  assert.throws(
+    () => applyKeyedWorkflow(workflow, { manifest: injection }),
+    /cannot be rendered/,
+  );
+
+  const badEnv = [
+    ...KEYED_LAYERS,
+    { id: 'new-keyed-feed', env: ['lower_case_name'] },
+  ];
+  assert.equal(validateKeyedWorkflowManifest(badEnv).ok, false);
+  assert.throws(() => applyKeyedWorkflow(workflow, { manifest: badEnv }));
+});
+
+test('every required-key layer has a keyed entry or a motivated exemption', () => {
+  const live = validateKeyedCoverage();
+  assert.equal(live.ok, true, live.errors.join('\n'));
+
+  const declarations = {
+    ...LAYER_KEY_DECLARATIONS,
+    'new-required-layer': { keys: ['firms'], required: true },
+  };
+  const missing = validateKeyedCoverage({ declarations });
+  assert.equal(missing.ok, false);
+  assert.ok(
+    missing.errors.some(
+      (error) =>
+        error.includes('new-required-layer') &&
+        error.includes('no keyed canary entry or motivated exemption'),
+    ),
+    missing.errors.join('\n'),
+  );
+
+  const exemptions = {
+    'new-required-layer':
+      'The provider only exposes a keyed endpoint that needs a contract we do not have.',
+  };
+  const exempted = validateKeyedCoverage({ declarations, exemptions });
+  assert.equal(exempted.ok, true, exempted.errors.join('\n'));
+
+  const blank = validateKeyedCoverage({
+    declarations,
+    exemptions: { 'new-required-layer': '   ' },
+  });
+  assert.equal(blank.ok, false);
+  assert.ok(
+    blank.errors.some((error) => error.includes('exemption needs a reason')),
+    blank.errors.join('\n'),
+  );
+
+  const stale = validateKeyedCoverage({
+    exemptions: { flights: 'Not a required-key layer.' },
+  });
+  assert.equal(stale.ok, false);
+  assert.ok(
+    stale.errors.some(
+      (error) =>
+        error.includes('flights') && error.includes('does not require a key'),
+    ),
+    stale.errors.join('\n'),
+  );
+});
+
+test('the keyed AIS canary treats a missing key and an outage differently', () => {
+  const ais = KEYED_LAYERS.find(({ id }) => id === 'ais-live-vessels');
+  assert.ok(ais);
+
+  const missing = classifyLayerOutcome({
+    layer: ais,
+    snapshot: snapshot({
+      stats: { count: 0, error: 'AISSTREAM_API_KEY is not set' },
+    }),
+    evidence: [{ status: 503, url: '/api/vessels' }],
+  });
+  assert.equal(missing.status, 'FAIL');
+  assert.match(missing.reason, /credential failure/);
+  assert.ok(isCredentialFailure('AISSTREAM_API_KEY not set'));
+
+  const outage = classifyLayerOutcome({
+    layer: ais,
+    snapshot: snapshot({
+      stats: { count: 0, error: 'AISStream feed unavailable' },
+    }),
+    evidence: [{ status: 503, url: '/api/vessels' }],
+  });
+  assert.equal(outage.status, 'EXTERNAL');
+  assert.match(outage.reason, /AISStream/);
 });
 
 test('a keyed outage is EXTERNAL but a missing credential is not', () => {
@@ -277,6 +712,52 @@ test('the manifest rejects a layer without an expectation or provider', () => {
   assert.ok(validation.errors.some((error) => error.includes('expect.min')));
 });
 
+test('the manifest rejects retry budgets outside the supported bounds', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  const target = broken.find((entry) => entry.id === 'global-disasters');
+  target.retry = { attempts: 4, delayMs: 10_001 };
+  const validation = validateKeylessManifest(broken);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) => error.includes('retry.attempts')),
+  );
+  assert.ok(validation.errors.some((error) => error.includes('retry.delayMs')));
+
+  target.retry = 'twice';
+  assert.equal(validateKeylessManifest(broken).ok, false);
+});
+
+test('the manifest rejects non-object canary params', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  const target = broken.find((entry) => entry.id === 'flights');
+
+  for (const params of [[], null]) {
+    target.params = params;
+    const validation = validateKeylessManifest(broken);
+    assert.equal(validation.ok, false);
+    assert.ok(
+      validation.errors.some((error) =>
+        error.includes('flights: params must be an object'),
+      ),
+      validation.errors.join('\n'),
+    );
+  }
+});
+
+test('the manifest rejects a non-boolean activation budget opt-in', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  broken.find((entry) => entry.id === 'flights').activationBudget = 'yes';
+
+  const validation = validateKeylessManifest(broken);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) =>
+      error.includes('flights: activationBudget must be a boolean'),
+    ),
+    validation.errors.join('\n'),
+  );
+});
+
 test('a live source with rows is a PASS', () => {
   const result = classify('earthquakes', snapshot({ stats: { count: 53 } }));
   assert.equal(result.status, 'PASS');
@@ -309,7 +790,333 @@ test('an undeclared empty feed stays a FAIL', () => {
     timeoutMs: 45_000,
   });
   assert.equal(timedOut.status, 'FAIL');
+  assert.equal(timedOut.timedOut, true);
   assert.match(timedOut.reason, /timed out/);
+});
+
+test('a zero-row timeout retries once and accepts a recovered layer', async () => {
+  const target = layer('global-disasters');
+  assert.deepEqual(target.retry, { attempts: 2, delayMs: 1_500 });
+
+  const calls = [];
+  const delays = [];
+  const run = await runLayerWithRetry({
+    layer: target,
+    sleepImpl: async (ms) => delays.push(ms),
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return attempt === 1 ? timedOutAttempt() : passedAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1, 2]);
+  assert.deepEqual(delays, [1_500]);
+  assert.equal(run.verdict.status, 'PASS');
+  assert.equal(run.verdict.count, 22);
+  assert.equal(run.attempts, 2);
+  assert.equal(run.maxAttempts, 2);
+  assert.match(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('retry duration follows the timeout-bounded wait, not teardown', async () => {
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) =>
+      attempt === 1
+        ? { ...timedOutAttempt(), durationMs: 45_000 }
+        : { ...passedAttempt(), durationMs: 1_000 },
+  });
+
+  assert.equal(run.verdict.status, 'PASS');
+  assert.equal(run.durationMs, 46_000);
+  assert.ok(Number.isFinite(run.totalDurationMs));
+});
+
+test('the flights canary disables 3D models for the live-data gate', () => {
+  assert.deepEqual(layer('flights').params, { models3d: false });
+});
+
+test('the flights canary gets a larger activation budget', () => {
+  assert.equal(layer('flights').timeoutMs, 60_000);
+});
+
+test('the flights canary applies its params before enabling the layer', async () => {
+  const calls = [];
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams(id, params, options) {
+      calls.push({ kind: 'params', id, params, options });
+      return true;
+    },
+    setEnabled(id, enabled, options) {
+      calls.push({ kind: 'enabled', id, enabled, options });
+      return Promise.resolve(true);
+    },
+  };
+  const page = fakePage(manager);
+
+  const result = await enableLayer(page, layer('flights'), 50);
+
+  assert.equal(result.error, undefined);
+  assert.deepEqual(
+    calls.map(({ kind }) => kind),
+    ['params', 'enabled'],
+  );
+  assert.deepEqual(calls[0].params, { models3d: false });
+  assert.equal(calls[0].options.origin, 'qa');
+  assert.equal(calls[1].enabled, true);
+});
+
+test('the activation budget fails a timed-out or over-budget layer', () => {
+  assert.equal(
+    activationFailure({ timedOut: true, enabled: false }, 100, 60_000),
+    'activation exceeded 60000 ms',
+  );
+  assert.equal(
+    activationFailure({ enabled: true }, 60_000, 60_000),
+    'activation exceeded 60000 ms',
+  );
+  assert.equal(activationFailure({ enabled: true }, 59_999, 60_000), null);
+  assert.equal(
+    activationFailure({ enabled: true }, -1, 60_000),
+    'activation duration was invalid',
+  );
+});
+
+test('a timed-out activation is never reported as enabled', async () => {
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams: () => true,
+    setEnabled: () => new Promise(() => {}),
+  };
+
+  const result = await enableLayer(fakePage(manager), layer('flights'), 10);
+
+  assert.equal(result.timedOut, true);
+  assert.equal(result.enabled, false);
+});
+
+test('the flights canary reads models3d from the live getParams()', async () => {
+  const params = { models3d: false, models3dMode: 'proximity' };
+  const manager = {
+    layers: new Map([
+      ['flights', { module: { getParams: () => params } }],
+      [
+        'broken',
+        {
+          module: {
+            getParams() {
+              throw new Error('getParams failed');
+            },
+          },
+        },
+      ],
+    ]),
+  };
+  const page = fakePage(manager);
+
+  assert.deepEqual(await readLayerParams(page, 'flights'), params);
+  assert.equal(await readLayerParams(page, 'broken'), null);
+
+  // The manager already exposes the same guarded getParams() read.
+  const managed = fakePage({
+    layers: new Map(),
+    getLayerParams: (id) => (id === 'flights' ? params : null),
+  });
+  assert.deepEqual(await readLayerParams(managed, 'flights'), params);
+});
+
+test('only the flights layer opts into the hard activation budget', () => {
+  assert.equal(layer('flights').activationBudget, true);
+  assert.ok(
+    KEYLESS_LAYERS.filter((entry) => entry.id !== 'flights').every(
+      (entry) => entry.activationBudget === undefined,
+    ),
+  );
+  assert.equal(
+    activationFailureForLayer(
+      layer('earthquakes'),
+      { timedOut: true, enabled: false },
+      100,
+      45_000,
+    ),
+    null,
+  );
+  assert.equal(
+    activationFailureForLayer(
+      layer('flights'),
+      { timedOut: true, enabled: false },
+      100,
+      60_000,
+    ),
+    'activation exceeded 60000 ms',
+  );
+});
+
+test('the layer result reports activationMs, budgetMs and models3d', () => {
+  const result = buildLayerResult(layer('flights'), {
+    verdict: { status: 'PASS', reason: 'count 1 >= 1', count: 1 },
+    durationMs: 900,
+    totalDurationMs: 4_000,
+    activationMs: 750,
+    budgetMs: 60_000,
+    models3d: false,
+    attempts: 1,
+    maxAttempts: 1,
+    snapshot: { stats: { count: 1 } },
+    evidence: [],
+    teardown: { ok: true },
+  });
+
+  assert.equal(result.activationMs, 750);
+  assert.equal(result.budgetMs, 60_000);
+  assert.equal(result.models3d, false);
+});
+
+test('the canary refuses params the runtime did not actually apply', () => {
+  assert.equal(
+    paramsMatch(
+      { models3d: false },
+      { models3d: false, models3dMode: 'proximity' },
+    ),
+    true,
+  );
+  assert.equal(paramsMatch({ models3d: false }, { models3d: true }), false);
+  assert.equal(paramsMatch({ models3d: false }, null), false);
+  assert.equal(paramsMatch(null, null), true);
+});
+
+test('a params mismatch fails a PASS and keeps a primary failure in front', () => {
+  const flights = layer('flights');
+  const passed = {
+    verdict: { status: 'PASS', reason: 'count 1 >= 1', count: 1 },
+  };
+  const mismatch = applyParamsCheck(passed, flights, { models3d: true });
+  assert.equal(mismatch.verdict.status, 'FAIL');
+  assert.match(mismatch.verdict.reason, /canary params were not applied/);
+
+  const failed = {
+    verdict: {
+      status: 'FAIL',
+      reason: 'activation exceeded 60000 ms',
+      count: null,
+    },
+  };
+  const merged = applyParamsCheck(failed, flights, null);
+  assert.match(
+    merged.verdict.reason,
+    /^activation exceeded 60000 ms; canary params were not applied/,
+  );
+
+  const matched = applyParamsCheck(passed, flights, { models3d: false });
+  assert.equal(matched, passed);
+});
+
+test('a rejected canary param fails closed before enabling', async () => {
+  let enabledCalls = 0;
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams: () => false,
+    setEnabled() {
+      enabledCalls += 1;
+      return Promise.resolve(true);
+    },
+  };
+
+  const result = await enableLayer(fakePage(manager), layer('flights'), 50);
+
+  assert.match(result.error, /could not apply canary params/);
+  assert.equal(enabledCalls, 0);
+});
+
+test('a first-pass layer reports one attempt, not its retry budget', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return passedAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1]);
+  assert.equal(run.attempts, 1);
+  assert.equal(run.maxAttempts, 2);
+  assert.equal(run.verdict.reason, 'count 22 >= 1');
+});
+
+test('a persistent zero-row timeout still fails after the retry budget', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return timedOutAttempt();
+    },
+  });
+
+  assert.deepEqual(calls, [1, 2]);
+  assert.equal(run.verdict.status, 'FAIL');
+  assert.equal(run.attempts, 2);
+  assert.equal(run.maxAttempts, 2);
+  assert.match(run.verdict.reason, /timed out/);
+  assert.match(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('a failed teardown is reported instead of being retried away', async () => {
+  const calls = [];
+  const run = await runLayerWithRetry({
+    layer: layer('global-disasters'),
+    sleepImpl: async () => {},
+    runAttempt: async (attempt) => {
+      calls.push(attempt);
+      return timedOutAttempt({
+        teardown: { ok: false, reason: 'layer did not settle disabled' },
+      });
+    },
+  });
+
+  assert.deepEqual(calls, [1]);
+  assert.equal(run.attempts, 1);
+  assert.equal(run.teardown.ok, false);
+  assert.doesNotMatch(run.verdict.reason, /attempt 2\/2/);
+});
+
+test('only a zero-row timeout is retryable', () => {
+  const retry = { attempt: 1, attempts: 2 };
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: true },
+      retry,
+    ),
+    true,
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 12, timedOut: true },
+      retry,
+    ),
+    false,
+    'a partial timeout must not be retried',
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: false, error: 'boom' },
+      retry,
+    ),
+    false,
+    'an application error must not be retried',
+  );
+  assert.equal(
+    shouldRetryTimedOutVerdict(
+      { status: 'FAIL', count: 0, timedOut: true },
+      { attempt: 2, attempts: 2 },
+    ),
+    false,
+    'the last attempt must remain a failure',
+  );
 });
 
 test('a CelesTrak 502 is an EXTERNAL failure, not an app failure', () => {
@@ -540,4 +1347,68 @@ test('an unregistered layer or a throwing getStats is a failure', () => {
   );
   assert.equal(thrown.status, 'FAIL');
   assert.match(thrown.reason, /getStats\(\) threw/);
+});
+
+test('a provider key never reaches the uploaded report', () => {
+  const key = 'firms-secret-0123456789';
+  process.env.FIRMS_MAP_KEY = key;
+  try {
+    // The value is replaced wherever it appears, including a URL the layer
+    // built by putting the key in its own query string.
+    assert.equal(
+      redactSecrets(`HTTP 503 /api/firms?bbox=world&MAP_KEY=${key}`),
+      'HTTP 503 /api/firms?bbox=world&MAP_KEY=REDACTED',
+    );
+    assert.equal(
+      redactSecrets(`token ${key} rejected`),
+      'token REDACTED rejected',
+      'a secret value must be replaced in free text too',
+    );
+    // A key the runner never sees in its environment still cannot survive a
+    // credential-named query parameter.
+    assert.equal(
+      redactSecrets('/api/tomtom/tile/1/2/3.png?key=abcdef123456&style=main'),
+      '/api/tomtom/tile/1/2/3.png?key=REDACTED&style=main',
+    );
+    assert.equal(
+      redactSecrets('/api/firms?bbox=world', { secrets: [] }),
+      '/api/firms?bbox=world',
+    );
+
+    const report = redactReport({
+      layers: [
+        {
+          id: 'local-firms',
+          reason: `layer error ${key}`,
+          evidence: [
+            { status: 503, url: `/api/firms?bbox=world&api_key=${key}` },
+            { error: 'net::ERR_TIMED_OUT', url: '/api/firms?bbox=world' },
+          ],
+        },
+      ],
+      summary: { pass: 0, fail: 1 },
+    });
+    assert.doesNotMatch(JSON.stringify(report), new RegExp(key));
+    // Redaction must not change the classification data around it.
+    assert.deepEqual(report.summary, { pass: 0, fail: 1 });
+    assert.equal(report.layers[0].evidence[1].url, '/api/firms?bbox=world');
+  } finally {
+    delete process.env.FIRMS_MAP_KEY;
+  }
+});
+
+test('the canary workflow runs the six-hourly schedule and the health report', () => {
+  const workflow = readWorkflow();
+  assert.match(
+    workflow,
+    /- cron: '17 \*\/6 \* \* \*'/,
+    'the AIS layer needs a schedule faster than the nightly',
+  );
+  assert.match(workflow, /scripts\/live-layer-canary\.mjs report/);
+  assert.match(workflow, /CONCLUSION: \$\{\{ job\.status \}\}/);
+  assert.match(
+    workflow,
+    /issues: write/,
+    'the tracking issue cannot be written without issues: write',
+  );
 });

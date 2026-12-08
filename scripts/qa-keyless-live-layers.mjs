@@ -65,6 +65,13 @@ import {
 import { KEY_SETUP_KEYS } from '../src/keySetupCore.mjs';
 import { chromeExecutablePath } from './qa-chrome.mjs';
 
+// The manifests are a browser-free module so the workflow can resolve a
+// dispatch filter before installing dependencies; re-exported here so every
+// existing import of the runner keeps working.
+import { KEYED_LAYERS, KEYLESS_LAYERS } from './live-layer-manifests.mjs';
+
+export { KEYED_LAYERS, KEYLESS_LAYERS, enableLayer };
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
 const argv = process.argv.slice(2);
@@ -104,6 +111,8 @@ const REPORT_PATH = JSON_OUT
 const POST_ENABLE_GRACE_MS = 20_000;
 const LAYER_SETTLE_MS = 1_000;
 const TEARDOWN_TIMEOUT_MS = 10_000;
+const MAX_RETRY_ATTEMPTS = 3;
+const MAX_RETRY_DELAY_MS = 10_000;
 
 const C = {
   green: (s) => `\x1b[32m${s}\x1b[0m`,
@@ -115,83 +124,62 @@ const C = {
 };
 
 /**
- * The gate's contract. These 15 layers were the temporary live pass; keeping
- * them in one list makes the policy for each upstream reviewable. The list is
- * an execution policy, not the inventory: validateKeylessInventory() derives
- * the full keyless candidate set from the layers' key declarations and
- * requires every candidate to have an include or exclude decision below.
- *
- * - expect.min is the number of rows a healthy keyless source provides.
- * - externalFailure says an outage of that provider is a classified EXTERNAL
- *   outcome, not an app failure. evidencePrefix scopes the evidence to the app route
- *   that proxies that provider, or to the direct https URL of a browser-read
- *   provider; the latter is confirmed by a server-side probe before it counts.
- * - allowEmpty says a zero-row feed is legitimate only when the layer marks
- *   stats[statsFlag] true (it distinguishes "no storms" from "failed").
- * - unconfigured says the layer is opt-in, and names the capability probe that
- *   must confirm the omission before the outcome is accepted.
+ * Required-key layers deliberately left out of the keyed canary. Every entry
+ * needs a reason, and the static coverage test rejects an exemption that names
+ * a keyless layer, duplicates a canary entry or has no reason.
  */
-export const KEYED_LAYERS = [
-  {
-    id: 'local-firms',
-    provider: 'NASA FIRMS',
-    keyId: 'firms',
-    env: ['FIRMS_MAP_KEY'],
-    expect: { min: 1 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      evidencePrefix: '/api/firms',
-      reason:
-        'NASA FIRMS can rate-limit or time out; /api/firms serves its stale cache instead of returning a fresh failure.',
-    },
-  },
-  {
-    id: 'conflict-events',
-    provider: 'ACLED',
-    keyId: 'acled',
-    env: ['ACLED_EMAIL', 'ACLED_PASSWORD'],
-    expect: { min: 1 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      evidencePrefix: '/api/conflicts',
-      reason:
-        'ACLED can fail upstream while the proxy is healthy; the layer then has no fresh conflict snapshot.',
-    },
-  },
-  {
-    id: 'fishing-effort',
-    provider: 'Global Fishing Watch',
-    keyId: 'global-fishing-watch',
-    env: ['GFW_API_TOKEN'],
-    expect: { min: 1 },
-    // The app opens over Austin, which is inland: GFW correctly answers an
-    // empty report there. Point the gate at the Gulf of Mexico so the key is
-    // exercised against water where fishing effort can actually be reported.
-    view: { lat: 25.5, lon: -90.0, alt: 120_000 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      evidencePrefix: '/api/fishing-effort',
-      reason:
-        'Global Fishing Watch can rate-limit or time out independently of the app proxy.',
-    },
-  },
-  {
-    id: 'traffic',
-    provider: 'TomTom',
-    keyId: 'tomtom',
-    env: ['TOMTOM_API_KEY'],
-    // The layer can always draw simulated traffic; only the live mode proves
-    // the credential reached the server-side proxy.
-    expect: { min: 1, mode: 'live' },
-    view: { lat: 30.2672, lon: -97.7431, alt: 2500 },
-    timeoutMs: 90_000,
-    externalFailure: {
-      evidencePrefix: '/api/tomtom',
-      reason:
-        'TomTom can rate-limit or time out; the tile proxy then has no live flow to prove the key against.',
-    },
-  },
-];
+export const KEYED_CANARY_EXEMPTIONS = Object.freeze({
+  // '<layer-id>': 'Why this required-key layer cannot run in the keyed canary.',
+});
+
+/**
+ * Require every layer whose declaration sets `required: true` to be either in
+ * KEYED_LAYERS or in KEYED_CANARY_EXEMPTIONS with a written reason. A new
+ * mandatory credential therefore fails the static gate instead of silently
+ * staying out of the canary.
+ */
+export function validateKeyedCoverage({
+  declarations = LAYER_KEY_DECLARATIONS,
+  manifest = KEYED_LAYERS,
+  exemptions = KEYED_CANARY_EXEMPTIONS,
+} = {}) {
+  const errors = [];
+  const canaryIds = new Set(
+    (Array.isArray(manifest) ? manifest : [])
+      .map((entry) => entry?.id)
+      .filter((id) => typeof id === 'string' && id.length > 0),
+  );
+
+  for (const [id, declaration] of Object.entries(declarations)) {
+    if (declaration?.required !== true) continue;
+    const reason = exemptions[id];
+    const inCanary = canaryIds.has(id);
+    if (inCanary && reason !== undefined) {
+      errors.push(
+        `${id}: has both a keyed canary entry and an exemption; keep one`,
+      );
+    }
+    if (!inCanary && (typeof reason !== 'string' || !reason.trim())) {
+      errors.push(
+        `${id}: requires a key but has no keyed canary entry or motivated exemption`,
+      );
+    }
+  }
+
+  for (const [id, reason] of Object.entries(exemptions)) {
+    if (declarations[id]?.required !== true) {
+      errors.push(`${id}: exemption names a layer that does not require a key`);
+    }
+    if (canaryIds.has(id)) {
+      errors.push(`${id}: exemption duplicates a keyed canary entry`);
+    }
+    if (typeof reason !== 'string' || !reason.trim()) {
+      errors.push(`${id}: exemption needs a reason`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
 
 /**
  * A decision is required for EVERY layer the key declarations classify as
@@ -371,111 +359,6 @@ export const KEYLESS_CANARY_DECISIONS = Object.freeze({
   }),
 });
 
-export const KEYLESS_LAYERS = [
-  {
-    id: 'earthquakes',
-    provider: 'USGS',
-    expect: { min: 1 },
-  },
-  {
-    id: 'emsc-seismic',
-    provider: 'EMSC',
-    expect: { min: 1 },
-    externalFailure: {
-      // This layer reads EMSC directly from the browser, so an upstream 502
-      // or a response without CORS headers reaches us as "Failed to fetch".
-      // Both are provider outages, not app regressions.
-      evidencePrefix: 'https://www.seismicportal.eu/fdsnws/event/1/query',
-      reason:
-        'EMSC intermittently answers 502 or omits CORS headers; the browser then has no fresh seismic snapshot.',
-    },
-  },
-  {
-    id: 'global-disasters',
-    provider: 'GDACS / EFFIS / Copernicus',
-    expect: { min: 1 },
-  },
-  {
-    id: 'satellites',
-    provider: 'CelesTrak',
-    expect: { min: 1 },
-    timeoutMs: 60_000,
-    externalFailure: {
-      evidencePrefix: '/api/celestrak/',
-      reason:
-        'CelesTrak regularly 502s or times out; the app surfaces "CelesTrak unreachable" and keeps its previous catalog.',
-    },
-  },
-  {
-    id: 'space-weather',
-    provider: 'NOAA SWPC',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-radar',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-satellite',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-lightning',
-    provider: 'NOAA nowCOAST',
-    expect: { min: 1 },
-  },
-  {
-    id: 'weather-cyclones',
-    provider: 'NOAA NHC / CPHC',
-    expect: { min: 1 },
-    allowEmpty: {
-      statsFlag: 'empty',
-      reason:
-        'NOAA CurrentStorms.json legitimately reports activeStorms: []; the layer marks stats.empty instead of treating it as an outage.',
-    },
-  },
-  {
-    id: 'radio',
-    provider: 'Radio Browser',
-    expect: { min: 1 },
-  },
-  {
-    id: 'osm-places',
-    provider: 'OpenStreetMap / Overpass',
-    expect: { min: 1 },
-    unconfigured: {
-      env: 'OVERPASS_UPSTREAMS',
-      statusPath: '/api/overpass/status',
-      errorPattern: 'Overpass endpoint not configured',
-      reason:
-        'The Overpass proxy is opt-in via OVERPASS_UPSTREAMS; with no operator upstream the layer reports unconfigured and skips the query.',
-    },
-  },
-  {
-    id: 'flights',
-    provider: 'OpenSky / adsb.lol',
-    expect: { min: 1 },
-  },
-  {
-    id: 'military',
-    provider: 'adsb.lol',
-    expect: { min: 1 },
-  },
-  {
-    id: 'fire-perimeters',
-    provider: 'NIFC WFIGS',
-    expect: { min: 1 },
-  },
-  {
-    id: 'bikeshare',
-    provider: 'GBFS',
-    expect: { min: 1 },
-    timeoutMs: 60_000,
-  },
-];
-
 const ACTIVE_LAYERS = KEYED ? KEYED_LAYERS : KEYLESS_LAYERS;
 
 /**
@@ -529,6 +412,47 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
         Number(entry.timeoutMs) <= 0)
     ) {
       errors.push(`${label}: timeoutMs must be a positive finite number`);
+    }
+    if (
+      entry.activationBudget !== undefined &&
+      typeof entry.activationBudget !== 'boolean'
+    ) {
+      errors.push(`${label}: activationBudget must be a boolean`);
+    }
+    if (
+      entry.params !== undefined &&
+      (!entry.params ||
+        typeof entry.params !== 'object' ||
+        Array.isArray(entry.params))
+    ) {
+      errors.push(`${label}: params must be an object`);
+    }
+    if (entry.retry !== undefined) {
+      const retry = entry.retry;
+      if (!retry || typeof retry !== 'object' || Array.isArray(retry)) {
+        errors.push(`${label}: retry must be an object`);
+      } else {
+        const attempts = Number(retry.attempts);
+        if (
+          !Number.isInteger(attempts) ||
+          attempts < 1 ||
+          attempts > MAX_RETRY_ATTEMPTS
+        ) {
+          errors.push(
+            `${label}: retry.attempts must be an integer from 1 to ${MAX_RETRY_ATTEMPTS}`,
+          );
+        }
+        const delayMs = Number(retry.delayMs ?? 0);
+        if (
+          !Number.isFinite(delayMs) ||
+          delayMs < 0 ||
+          delayMs > MAX_RETRY_DELAY_MS
+        ) {
+          errors.push(
+            `${label}: retry.delayMs must be between 0 and ${MAX_RETRY_DELAY_MS}`,
+          );
+        }
+      }
     }
     if (entry.externalFailure) {
       const external = entry.externalFailure;
@@ -604,6 +528,10 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
  * candidate. A new layer is keyless unless its declaration says a credential
  * is required, so adding one without either a key declaration or a decision is
  * a gate failure rather than a silently untested feed.
+ *
+ * Required-key layers get the same treatment: every `required: true`
+ * declaration must be included in the keyed manifest or carry a motivated
+ * exemption. A new mandatory key cannot stay outside the keyed canary.
  */
 export function validateKeylessInventory({
   layers = APPLICATION_LAYER_METADATA,
@@ -611,6 +539,8 @@ export function validateKeylessInventory({
   declarations = LAYER_KEY_DECLARATIONS,
   decisions = KEYLESS_CANARY_DECISIONS,
   manifest = KEYLESS_LAYERS,
+  keyedManifest = KEYED_LAYERS,
+  keyedExemptions = KEYED_CANARY_EXEMPTIONS,
   keys = KEY_SETUP_KEYS,
 } = {}) {
   const errors = [];
@@ -705,7 +635,7 @@ export function validateKeylessInventory({
       );
   }
 
-  for (const entry of KEYED_LAYERS) {
+  for (const entry of keyedManifest) {
     const declaration = declarations[entry.id];
     if (!declaration) {
       errors.push(`${entry.id}: keyed canary entry has no key declaration`);
@@ -726,6 +656,13 @@ export function validateKeylessInventory({
     }
   }
 
+  const keyedCoverage = validateKeyedCoverage({
+    declarations,
+    manifest: keyedManifest,
+    exemptions: keyedExemptions,
+  });
+  errors.push(...keyedCoverage.errors);
+
   return {
     ok: errors.length === 0,
     errors,
@@ -737,12 +674,69 @@ export function validateKeylessInventory({
 }
 
 const CREDENTIAL_FAILURE =
-  /(?:\bno[_ -]?key\b|\bmissing[_ -]?key\b|\bkey required\b|\bneeds? (?:an? )?(?:api[ _-]?)?(?:key|token)\b|\bapi[ _-]?key\b|\bkey rejected\b|\binvalid (?:api[ _-]?)?key\b|\bunauthori[sz]ed\b|\bforbidden\b|\bauth\b|\btoken (?:missing|invalid|rejected|not set)\b)/i;
+  /(?:\bno[_ -]?key\b|\bmissing[_ -]?key\b|\bkey required\b|\bneeds? (?:an? )?(?:api[ _-]?)?(?:key|token)\b|(?:^|[^A-Za-z0-9])api[ _-]?key\b|\bkey rejected\b|\binvalid (?:api[ _-]?)?key\b|\bunauthori[sz]ed\b|\bforbidden\b|\bauth\b|\btoken (?:missing|invalid|rejected|not set)\b)/i;
 
 /** A missing/rejected credential is a configuration failure, not an outage. */
 export function isCredentialFailure(error, stats = null) {
   if (stats?.keyRequired === true) return true;
   return CREDENTIAL_FAILURE.test(String(error || ''));
+}
+
+/** The env vars the keyed manifest needs; only their names are ever printed. */
+const SECRET_ENV_NAMES = [
+  ...new Set(KEYED_LAYERS.flatMap((layer) => layer.env ?? [])),
+];
+const SECRET_QUERY_PARAMS =
+  /^(?:api[_-]?key|apikey|key|token|access[_-]?token|auth|authorization|password|secret|signature|sig|credential)$/i;
+
+/** Env values shorter than this are too generic to replace safely. */
+const MIN_REDACTABLE_LENGTH = 6;
+
+/**
+ * Remove provider credentials from text that leaves this process.
+ *
+ * The reports are uploaded as a build artifact, and a failed request's URL can
+ * carry the key that built it: a proxy that puts the provider key in a query
+ * string would otherwise publish that key with the artifact. Two passes cover
+ * it — the value of every secret the canary knows, and any query parameter that
+ * is named like a credential — because a key can reach a URL through a query
+ * parameter whose value this process never sees in its own environment.
+ */
+export function redactSecrets(
+  value,
+  { secrets = SECRET_ENV_NAMES, minimumLength = MIN_REDACTABLE_LENGTH } = {},
+) {
+  let text = String(value ?? '');
+  text = text.replace(
+    /([?&]([^=&#\s]+)=)([^&#\s]*)/g,
+    (match, prefix, name) => {
+      let decoded = name;
+      try {
+        decoded = decodeURIComponent(name);
+      } catch {
+        /* a malformed escape is still checked as written */
+      }
+      return SECRET_QUERY_PARAMS.test(decoded) ? `${prefix}REDACTED` : match;
+    },
+  );
+  for (const name of secrets) {
+    const secret = String(process.env[name] ?? '').trim();
+    if (secret.length < minimumLength) continue;
+    text = text.split(secret).join('REDACTED');
+  }
+  return text;
+}
+
+/** Redact every string in a report, so no evidence path escapes unredacted. */
+export function redactReport(value) {
+  if (typeof value === 'string') return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactReport);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, redactReport(entry)]),
+    );
+  }
+  return value;
 }
 
 const minRows = (layer) => Number(layer.expect?.min ?? 1);
@@ -1009,6 +1003,9 @@ export function classifyLayerOutcome({
       status: 'FAIL',
       reason: `timed out after ${timeoutMs}ms with count=${count ?? 'unknown'}`,
       count,
+      // The retry policy deliberately only accepts the exact transient shape
+      // observed in run 47671909637: no rows and no layer-reported error.
+      timedOut: true,
     };
   }
 
@@ -1019,6 +1016,83 @@ export function classifyLayerOutcome({
 }
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * A retry is safe only for the exact transient shape seen in run 47671909637:
+ * the layer consumed its whole budget without a single row and without
+ * reporting an error. A partial snapshot, a layer error, or a second timeout
+ * is a real failure and is never hidden by the retry.
+ */
+export function shouldRetryTimedOutVerdict(
+  verdict,
+  { attempt = 1, attempts = 1 } = {},
+) {
+  return (
+    attempt < attempts &&
+    verdict?.status === 'FAIL' &&
+    verdict.timedOut === true &&
+    verdict.count === 0 &&
+    !verdict.error
+  );
+}
+
+/**
+ * Run one layer with its manifest retry budget. `runAttempt` owns the browser
+ * interaction; this wrapper only decides whether a zero-row timeout is worth
+ * repeating. The final result always carries the attempt count and the last
+ * verdict, so a persistent timeout remains a FAIL in the report.
+ *
+ * `durationMs` is the sum of the timeout-bounded wait durations, so it stays
+ * comparable with `timeoutMs`. `totalDurationMs` adds focus, enable, retry
+ * delays and teardown for diagnostics.
+ */
+export async function runLayerWithRetry({
+  layer,
+  runAttempt,
+  sleepImpl = sleep,
+}) {
+  const configuredAttempts = Number(layer.retry?.attempts ?? 1);
+  const attempts = Number.isInteger(configuredAttempts)
+    ? Math.min(MAX_RETRY_ATTEMPTS, Math.max(1, configuredAttempts))
+    : 1;
+  const delayMs = Math.min(
+    MAX_RETRY_DELAY_MS,
+    Math.max(0, Number(layer.retry?.delayMs ?? 0) || 0),
+  );
+  const started = Date.now();
+  let attempt = 0;
+  let result;
+  let durationMs = 0;
+  do {
+    attempt += 1;
+    result = await runAttempt(attempt);
+    durationMs += Number.isFinite(Number(result?.durationMs))
+      ? Number(result.durationMs)
+      : 0;
+    if (
+      result?.teardown?.ok !== true ||
+      !shouldRetryTimedOutVerdict(result?.verdict, { attempt, attempts })
+    ) {
+      break;
+    }
+    await sleepImpl(delayMs);
+  } while (attempt < attempts);
+
+  return {
+    ...result,
+    attempts: attempt,
+    maxAttempts: attempts,
+    durationMs,
+    totalDurationMs: Date.now() - started,
+    verdict: {
+      ...result.verdict,
+      reason:
+        attempt > 1
+          ? `${result.verdict.reason} (attempt ${attempt}/${attempts})`
+          : result.verdict.reason,
+    },
+  };
+}
 
 /** Read one layer's manager state with a JSON-safe stats snapshot. */
 async function layerSnapshot(page, id) {
@@ -1078,12 +1152,87 @@ async function focusLayerView(page, layer) {
   }, layer.view);
 }
 
+/**
+ * The manifest timeout is an activation budget, not just a polling hint. A
+ * timed-out enable cannot pass later because its feed eventually produced rows.
+ */
+export function activationFailure(enableResult, activationMs, budgetMs) {
+  if (!Number.isFinite(activationMs) || activationMs < 0)
+    return 'activation duration was invalid';
+  if (enableResult?.timedOut) return `activation exceeded ${budgetMs} ms`;
+  if (activationMs >= budgetMs) return `activation exceeded ${budgetMs} ms`;
+  return null;
+}
+
+/** Enforce the activation budget only for layers that explicitly opt in. */
+export function activationFailureForLayer(
+  layer,
+  enableResult,
+  activationMs,
+  budgetMs,
+) {
+  return layer?.activationBudget === true
+    ? activationFailure(enableResult, activationMs, budgetMs)
+    : null;
+}
+
+/** True when runtime params still carry every value the manifest applied. */
+export function paramsMatch(expected, actual) {
+  if (expected === undefined || expected === null) return true;
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual))
+    return false;
+  return Object.entries(expected).every(([key, value]) =>
+    Object.is(actual[key], value),
+  );
+}
+
+/** Turn a params mismatch into a diagnosis without hiding the primary failure. */
+export function applyParamsCheck(outcome, layer, actual) {
+  if (paramsMatch(layer.params, actual)) return outcome;
+  const mismatch = `canary params were not applied for ${layer.id}: expected ${JSON.stringify(layer.params)}, got ${JSON.stringify(actual)}`;
+  return {
+    ...outcome,
+    verdict: {
+      ...outcome.verdict,
+      status: 'FAIL',
+      reason:
+        outcome.verdict.status === 'FAIL'
+          ? `${outcome.verdict.reason}; ${mismatch}`
+          : mismatch,
+    },
+  };
+}
+
+/** Read the live layer's own parameters, including the applied models3d flag. */
+export async function readLayerParams(page, layerId) {
+  return page.evaluate((id) => {
+    const manager = window.__godsEyeView?.dataManager;
+    const entry = manager?.layers?.get(id);
+    try {
+      const params =
+        typeof manager?.getLayerParams === 'function'
+          ? manager.getLayerParams(id)
+          : entry?.module?.getParams?.();
+      return params && typeof params === 'object' && !Array.isArray(params)
+        ? params
+        : null;
+    } catch {
+      return null;
+    }
+  }, layerId);
+}
+
 async function enableLayer(page, layer, timeoutMs) {
   return page.evaluate(
-    async ({ layerId, timeout }) => {
+    async ({ layerId, timeout, params }) => {
       const manager = window.__godsEyeView?.dataManager;
       if (!manager?.layers?.has(layerId)) return { missing: true };
       try {
+        if (
+          params &&
+          manager.setLayerParams(layerId, params, { origin: 'qa' }) === false
+        )
+          return { error: `could not apply canary params for ${layerId}` };
         let timedOut = false;
         const result = await Promise.race([
           manager.setEnabled(layerId, true, { origin: 'user' }),
@@ -1094,12 +1243,14 @@ async function enableLayer(page, layer, timeoutMs) {
             }, timeout);
           }),
         ]);
-        return { timedOut, enabled: result !== false };
+        // The race resolves to 'timeout' rather than false, so do not report a
+        // timed-out activation as enabled.
+        return { timedOut, enabled: !timedOut && result !== false };
       } catch (error) {
         return { error: String(error?.message || error) };
       }
     },
-    { layerId: layer.id, timeout: timeoutMs },
+    { layerId: layer.id, timeout: timeoutMs, params: layer.params || null },
   );
 }
 
@@ -1246,12 +1397,35 @@ async function probeOverpass(appUrl) {
 function writeReport(report) {
   try {
     mkdirSync(dirname(REPORT_PATH), { recursive: true });
-    writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
+    writeFileSync(
+      REPORT_PATH,
+      `${JSON.stringify(redactReport(report), null, 2)}\n`,
+    );
     return REPORT_PATH;
   } catch (error) {
     console.error(C.yellow(`could not write report: ${error.message}`));
     return null;
   }
+}
+
+export function buildLayerResult(layer, run) {
+  return {
+    id: layer.id,
+    provider: layer.provider,
+    status: run.verdict.status,
+    reason: run.verdict.reason,
+    count: run.verdict.count ?? null,
+    durationMs: run.durationMs,
+    totalDurationMs: run.totalDurationMs,
+    activationMs: run.activationMs ?? 0,
+    budgetMs: run.budgetMs ?? (Number(layer.timeoutMs) || LAYER_TIMEOUT_MS),
+    models3d: run.models3d ?? null,
+    attempts: run.attempts,
+    maxAttempts: run.maxAttempts,
+    stats: run.snapshot?.stats ?? null,
+    evidence: run.verdict.evidence ?? [],
+    teardown: run.teardown,
+  };
 }
 
 function printLayerResult(result) {
@@ -1265,15 +1439,17 @@ function printLayerResult(result) {
     result.count === null || result.count === undefined
       ? ''
       : ` count=${result.count}`;
+  const attempts =
+    Number(result.attempts) > 1 ? ` attempts=${result.attempts}` : '';
   console.log(
-    `  ${color(result.status.padEnd(13))} ${result.id.padEnd(22)} ${result.provider.padEnd(29)}${count} ${C.dim(`${result.durationMs}ms`)}`,
+    `  ${color(result.status.padEnd(13))} ${result.id.padEnd(22)} ${result.provider.padEnd(29)}${count}${attempts} ${C.dim(`${result.durationMs}ms`)}`,
   );
   if (result.status !== 'PASS') {
-    console.log(`       ${C.dim(result.reason)}`);
+    console.log(`       ${C.dim(redactSecrets(result.reason))}`);
   }
   if (!result.teardown.ok) {
     console.log(
-      `       ${C.red('teardown:')} ${result.teardown.reason || 'failed'}`,
+      `       ${C.red('teardown:')} ${redactSecrets(result.teardown.reason || 'failed')}`,
     );
   }
 }
@@ -1302,7 +1478,7 @@ function printList(manifest) {
 async function main() {
   const inventory = validateKeylessInventory();
   if (!inventory.ok) {
-    console.error(C.red('keyless layer inventory is invalid:'));
+    console.error(C.red('live layer inventory is invalid:'));
     for (const error of inventory.errors) console.error(`  - ${error}`);
     return 1;
   }
@@ -1487,73 +1663,119 @@ async function main() {
     const results = [];
     for (const layer of selected) {
       if (!runtimeIds.includes(layer.id)) {
-        const result = {
-          id: layer.id,
-          provider: layer.provider,
-          status: 'MISSING',
-          reason: 'layer is not registered at runtime',
-          count: null,
+        const result = buildLayerResult(layer, {
+          verdict: {
+            status: 'MISSING',
+            reason: 'layer is not registered at runtime',
+            count: null,
+          },
           durationMs: 0,
-          stats: null,
+          totalDurationMs: 0,
+          activationMs: 0,
+          budgetMs: Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
+          models3d: null,
+          attempts: 0,
+          maxAttempts: 0,
+          snapshot: null,
           evidence: [],
           teardown: { ok: true, skipped: 'layer is not registered' },
-        };
+        });
         results.push(result);
         printLayerResult(result);
         continue;
       }
 
-      const started = Date.now();
-      const evidenceStart = apiFailures.length;
-      await focusLayerView(page, layer);
-      let enableResult;
-      try {
-        enableResult = await enableLayer(
-          page,
-          layer,
-          Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
-        );
-      } catch (error) {
-        enableResult = { error: String(error?.message || error) };
-      }
+      const run = await runLayerWithRetry({
+        layer,
+        runAttempt: async () => {
+          const evidenceStart = apiFailures.length;
+          await focusLayerView(page, layer);
+          const budgetMs = Number(layer.timeoutMs) || LAYER_TIMEOUT_MS;
+          let enableResult;
+          let activationMs = 0;
+          try {
+            const started = Date.now();
+            enableResult = await enableLayer(page, layer, budgetMs);
+            activationMs = Date.now() - started;
+          } catch (error) {
+            enableResult = { error: String(error?.message || error) };
+          }
 
-      let outcome;
-      try {
-        outcome = await waitForOutcome(
-          page,
-          layer,
-          overpass.configured,
-          apiFailures,
-          evidenceStart,
-          enableResult,
-        );
-      } catch (error) {
-        outcome = {
-          snapshot: null,
-          verdict: {
-            status: 'FAIL',
-            reason: `polling threw: ${String(error?.message || error)}`,
-            count: null,
-          },
-          durationMs: Date.now() - started,
-        };
-      }
-      const teardown = await disableLayer(page, layer.id).catch((error) => ({
-        ok: false,
-        reason: String(error?.message || error),
-      }));
-      const result = {
-        id: layer.id,
-        provider: layer.provider,
-        status: outcome.verdict.status,
-        reason: outcome.verdict.reason,
-        count: outcome.verdict.count ?? null,
-        durationMs: outcome.durationMs,
-        stats: outcome.snapshot?.stats ?? null,
-        evidence: outcome.verdict.evidence ?? [],
-        teardown,
-      };
+          const activationError = activationFailureForLayer(
+            layer,
+            enableResult,
+            activationMs,
+            budgetMs,
+          );
+          let outcome;
+          if (activationError) {
+            outcome = {
+              snapshot: null,
+              verdict: {
+                status: 'FAIL',
+                reason: activationError,
+                count: null,
+              },
+            };
+          } else {
+            try {
+              outcome = await waitForOutcome(
+                page,
+                layer,
+                overpass.configured,
+                apiFailures,
+                evidenceStart,
+                enableResult,
+              );
+            } catch (error) {
+              outcome = {
+                snapshot: null,
+                verdict: {
+                  status: 'FAIL',
+                  reason: `polling threw: ${String(error?.message || error)}`,
+                  count: null,
+                },
+              };
+            }
+          }
+
+          // setLayerParams returning true only reports intent. Read the value
+          // the running layer actually exposes so a layer that ignored the
+          // manifest params cannot be reported as a PASS.
+          let runtimeParams = null;
+          if (layer.params) {
+            runtimeParams = await readLayerParams(page, layer.id).catch(
+              () => null,
+            );
+            outcome = applyParamsCheck(outcome, layer, runtimeParams);
+          }
+
+          const teardown = await disableLayer(page, layer.id).catch(
+            (error) => ({
+              ok: false,
+              reason: String(error?.message || error),
+            }),
+          );
+          return {
+            snapshot: outcome.snapshot,
+            verdict: outcome.verdict,
+            durationMs: outcome.durationMs ?? 0,
+            activationMs,
+            budgetMs,
+            models3d: runtimeParams?.models3d ?? null,
+            teardown,
+          };
+        },
+      });
+      const result = buildLayerResult(layer, run);
       results.push(result);
+      if (run.attempts > 1) {
+        console.log(
+          C.dim(
+            `  ${layer.id}: ${run.attempts} attempts (zero-row timeout retry)`,
+          ),
+        );
+      }
       printLayerResult(result);
     }
 
