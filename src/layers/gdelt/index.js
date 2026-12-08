@@ -1,5 +1,5 @@
 import * as Cesium from 'cesium';
-import { formatDate, msg, t, tn } from '../../i18n/index.js';
+import { formatDate, msg, t, tn, translateKnown } from '../../i18n/index.js';
 import { GDELT_CREDIT } from '../../data/dataCredits.js';
 import {
   gdeltMentionsPixelSize,
@@ -281,7 +281,9 @@ export function createGdeltLayer({ source } = {}) {
           id: row.stableId,
           ordinal: index + 1,
           lead: tn(row.mentions ?? 0, '{count} mention', '{count} mentions'),
-          text: [row.type, row.country].filter(Boolean).join(' · '),
+          text: [translateKnown(row.type), row.country]
+            .filter(Boolean)
+            .join(' · '),
           details: [date, row.actors].filter(Boolean).join(' · '),
           date,
           actors: row.actors ?? null,

@@ -17,6 +17,7 @@
  *
  * @module layers/gdelt/records
  */
+import { msg } from '../../i18n/marker.js';
 
 /** Hard ceiling on rows kept from one merged snapshot. */
 export const MAX_GDELT_EVENTS = 2500;
@@ -65,26 +66,26 @@ const COL = Object.freeze({
 
 /** CAMEO root event categories used as the layer's readable event type. */
 export const CAMEO_ROOT_LABELS = Object.freeze({
-  '01': 'Make public statement',
-  '02': 'Appeal',
-  '03': 'Express intent to cooperate',
-  '04': 'Consult',
-  '05': 'Engage in diplomatic cooperation',
-  '06': 'Engage in material cooperation',
-  '07': 'Provide aid',
-  '08': 'Yield',
-  '09': 'Investigate',
-  10: 'Demand',
-  11: 'Disapprove',
-  12: 'Reject',
-  13: 'Threaten',
-  14: 'Protest',
-  15: 'Exhibit force posture',
-  16: 'Reduce relations',
-  17: 'Coerce',
-  18: 'Assault',
-  19: 'Fight',
-  20: 'Use unconventional mass violence',
+  '01': msg('Make public statement'),
+  '02': msg('Appeal'),
+  '03': msg('Express intent to cooperate'),
+  '04': msg('Consult'),
+  '05': msg('Engage in diplomatic cooperation'),
+  '06': msg('Engage in material cooperation'),
+  '07': msg('Provide aid'),
+  '08': msg('Yield'),
+  '09': msg('Investigate'),
+  10: msg('Demand'),
+  11: msg('Disapprove'),
+  12: msg('Reject'),
+  13: msg('Threaten'),
+  14: msg('Protest'),
+  15: msg('Exhibit force posture'),
+  16: msg('Reduce relations'),
+  17: msg('Coerce'),
+  18: msg('Assault'),
+  19: msg('Fight'),
+  20: msg('Use unconventional mass violence'),
 });
 
 /** Legend order: conflict first, cooperative events last. The layer owns
@@ -265,7 +266,7 @@ function fallbackStableId(row, geo, timeMs) {
 function eventType(eventRootCode) {
   return (
     CAMEO_ROOT_LABELS[String(eventRootCode ?? '').padStart(2, '0')] ??
-    'Other event'
+    msg('Other event')
   );
 }
 

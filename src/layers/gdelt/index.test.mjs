@@ -1,6 +1,10 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { getCatalog, setLocale } from '../../i18n/index.js';
+import { CAMEO_ROOT_LABELS } from './records.js';
 import { createGdeltLayer } from './index.js';
+
+afterEach(() => setLocale('en'));
 
 function eventRow(id, overrides = {}) {
   return {
@@ -93,6 +97,33 @@ test('the enabled layer owns its data source, credit and readout', async () => {
   assert.equal(credits.size, 0);
   layer.destroy();
   assert.equal(viewer.dataSources.removed.length, 1);
+});
+
+test('recent events translate every CAMEO type in every catalog', async () => {
+  const types = [...Object.values(CAMEO_ROOT_LABELS), 'Other event'];
+  const rows = types.map((type, index) =>
+    eventRow(`gdelt:${index}`, { type, mentions: 1 }),
+  );
+  const { layer, viewer } = harness(rows);
+  layer.init(viewer);
+  await layer.update();
+  layer.enable();
+  try {
+    for (const locale of ['ar', 'es', 'fr', 'ru', 'zh-CN']) {
+      setLocale(locale);
+      const catalog = getCatalog(locale);
+      const items = new Map(
+        layer.getRecentEvents(types.length).map((item) => [item.id, item.text]),
+      );
+      for (const [index, type] of types.entries()) {
+        const label = catalog[type];
+        assert.ok(label && label !== type, `${locale}: ${type}`);
+        assert.equal(items.get(`gdelt:${index}`), `${label} · US`);
+      }
+    }
+  } finally {
+    layer.destroy();
+  }
 });
 
 test('the layer skips rows without a usable position', async () => {
