@@ -30,7 +30,10 @@ import {
   installInAppApi,
 } from './inAppApi.js';
 import { GNSS_CLASSIFIER } from '../layers/gnss/records.js';
-import { WOSTRAHLUNG_FEEDS } from '../layers/radiation/records.js';
+import {
+  MAX_STATIONS_PER_NETWORK,
+  WOSTRAHLUNG_FEEDS,
+} from '../layers/radiation/records.js';
 
 const NOW = Date.UTC(2026, 9, 23, 18, 0, 0);
 const shell = {
@@ -664,6 +667,55 @@ test('the shim routes the paths that carry their subject', async () => {
   }
 });
 
+function bfsRadiationPayload(count) {
+  return {
+    type: 'FeatureCollection',
+    features: Array.from({ length: count }, (_, index) => ({
+      type: 'Feature',
+      geometry: {
+        type: 'Point',
+        coordinates: [10 + index / 10_000, 50],
+      },
+      properties: {
+        kenn: `bfs-${index}`,
+        name: `Station ${index}`,
+        value: 0.1,
+        end_measure: '2026-12-08T11:00:00Z',
+      },
+    })),
+  };
+}
+
+function canadaRadiationPayload(count) {
+  return {
+    type: 'FeatureCollection',
+    features: Array.from({ length: count }, (_, index) => ({
+      type: 'Feature',
+      geometry: {
+        type: 'Point',
+        coordinates: [-79 - index / 10_000, 43 + index / 10_000],
+      },
+      properties: {
+        OBJECTID: 6000 + index,
+        location_name: `Canada station ${index}`,
+        latest_value_nSvHr: 29,
+        time: '2026-12-08T11:00:00Z',
+      },
+    })),
+  };
+}
+
+function safecastRadiationPayload(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: 100000 + index,
+    value: 334,
+    unit: 'cpm',
+    latitude: 40 + index / 10_000,
+    longitude: 5,
+    captured_at: '2026-12-08T11:00:00Z',
+  }));
+}
+
 test('radiationResponse aggregates public radiation networks and handles failures gracefully', async () => {
   const clock = Date.UTC(2026, 9, 25, 8, 0, 0);
   const bfsData = {
@@ -812,55 +864,121 @@ test('radiationResponse marks a capped Wostrahlung feed', async () => {
   assert.equal(source.truncated, true);
 });
 
-test('radiationResponse marks the networks the global budget cuts', async () => {
-  const clock = Date.parse('2026-12-08T12:00:00Z');
-  const bfs = {
-    type: 'FeatureCollection',
-    features: Array.from({ length: 4000 }, (_, index) => ({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [10 + index / 100, 50] },
-      properties: {
-        kenn: `bfs-${index}`,
-        name: `Station ${index}`,
-        value: 0.1,
-        end_measure: '2026-12-08T11:00:00Z',
-      },
+test('radiationResponse marks a capped EU Wostrahlung feed', async () => {
+  const euCap = WOSTRAHLUNG_FEEDS.find((feed) => feed.id === 'eu').limit;
+  const many = {
+    unit: 'µSv/h',
+    stations: Array.from({ length: euCap + 1 }, (_, index) => ({
+      id: `FI-${index}`,
+      cc: 'FI',
+      src: 'fi',
+      lat: 60 + index / 1000,
+      lon: 24,
+      v: 0.05,
+      ts: '2026-12-08T11:20:00Z',
     })),
   };
-  const safecast = Array.from({ length: 1500 }, (_, index) => ({
-    id: 100000 + index,
-    value: 334,
-    unit: 'cpm',
-    latitude: 40 + index / 1000,
-    longitude: 5,
-    captured_at: '2026-12-08T11:00:00Z',
-  }));
+  const response = await radiationResponse({
+    now: () => Date.parse('2026-12-08T12:00:00Z'),
+    upstream: async (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('wostrahlung.de/api/eu'))
+        return new Response(JSON.stringify(many), { status: 200 });
+      return new Response('error', { status: 502 });
+    },
+  });
+  const body = await response.json();
+  const source = body.sources.find((s) => s.id === 'wostrahlung');
+  assert.equal(source.count, euCap);
+  assert.equal(source.truncated, true);
+});
+
+test('radiationResponse caps one network before spending the global budget', async () => {
+  const clock = Date.parse('2026-12-08T12:00:00Z');
   const response = await radiationResponse({
     now: () => clock,
     upstream: async (url) => {
       const decoded = decodeURIComponent(url);
       if (decoded.includes('imis.bfs.de'))
-        return new Response(JSON.stringify(bfs), { status: 200 });
+        return new Response(JSON.stringify(bfsRadiationPayload(4000)), {
+          status: 200,
+        });
       if (decoded.includes('api.safecast.org'))
-        return new Response(JSON.stringify(safecast), { status: 200 });
+        return new Response(JSON.stringify(safecastRadiationPayload(1500)), {
+          status: 200,
+        });
       return new Response('error', { status: 502 });
     },
   });
   const body = await response.json();
 
-  assert.equal(body.stations.length, 5000);
   const byId = (id) => body.sources.find((s) => s.id === id);
+  assert.equal(body.stations.length, MAX_STATIONS_PER_NETWORK + 1500);
+  assert.equal(byId('bfs').count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(byId('bfs').truncated, true);
+  assert.equal(byId('safecast').count, 1500);
+  assert.equal(byId('safecast').truncated, undefined);
+});
+
+test('radiationResponse does not mark a network at exactly its share as capped', async () => {
+  const response = await radiationResponse({
+    now: () => Date.UTC(2026, 11, 8, 12, 0, 0),
+    upstream: async (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('imis.bfs.de'))
+        return new Response(
+          JSON.stringify(bfsRadiationPayload(MAX_STATIONS_PER_NETWORK)),
+          { status: 200 },
+        );
+      return new Response('error', { status: 502 });
+    },
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const bfs = body.sources.find((source) => source.id === 'bfs');
+  assert.equal(bfs.count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(
+    bfs.truncated,
+    undefined,
+    'exactly the network share leaves no row behind',
+  );
+});
+
+test('radiationResponse still enforces the global snapshot budget', async () => {
+  const clock = Date.parse('2026-12-08T12:00:00Z');
+  const response = await radiationResponse({
+    now: () => clock,
+    upstream: async (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.includes('imis.bfs.de'))
+        return new Response(JSON.stringify(bfsRadiationPayload(4000)), {
+          status: 200,
+        });
+      if (decoded.includes('maps-cartes.services.geo.ca'))
+        return new Response(JSON.stringify(canadaRadiationPayload(2000)), {
+          status: 200,
+        });
+      if (decoded.includes('api.safecast.org'))
+        return new Response(JSON.stringify(safecastRadiationPayload(1500)), {
+          status: 200,
+        });
+      return new Response('error', { status: 502 });
+    },
+  });
+  const body = await response.json();
+
+  const byId = (id) => body.sources.find((s) => s.id === id);
+  assert.equal(body.stations.length, 5000);
+  assert.equal(byId('bfs').count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(byId('bfs').truncated, true);
+  assert.equal(byId('canada').count, 2000);
+  assert.equal(byId('canada').truncated, undefined);
   assert.equal(
     byId('safecast').count,
     1000,
-    'the budget ran out inside Safecast',
+    'the shared budget ran out inside Safecast',
   );
   assert.equal(byId('safecast').truncated, true);
-  assert.equal(
-    byId('bfs').truncated,
-    undefined,
-    'the first network kept every row',
-  );
 });
 
 test('the packaged shells relay the host the Wostrahlung feeds read', () => {
