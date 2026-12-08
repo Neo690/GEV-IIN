@@ -46,6 +46,7 @@ import { netMonProxy } from './netmon.js';
 import { cellTowersProxy } from './cellTowers.js';
 import { copernicusEmsProxy } from './copernicusEms.js';
 import { conflictsProxy } from './conflicts.js';
+import { gdeltProxy } from './gdelt.js';
 import { insiderProxy } from './insider.js';
 import { valyuEventsProxy } from './valyu.js';
 
@@ -81,6 +82,9 @@ function localProviderPlugins({ realtime, gemini } = {}) {
     // browser reads conflict events. Without ACLED credentials it answers
     // `no_key` — there is no keyless fallback.
     conflictsProxy(),
+    // GDELT 2.0 publishes 15-minute event archives; this route owns the ZIP
+    // read, deduplication and the short cache the browser cannot do itself.
+    gdeltProxy(),
     // EDGAR demands a declared User-Agent and sends no CORS headers; the route
     // answers prepared Form 4 rows so the browser never talks to sec.gov.
     insiderProxy(),

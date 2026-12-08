@@ -641,6 +641,7 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
     disposition: 'enabled+options',
     optionOwner: 'flights',
   }),
+  Object.freeze({ id: 'gdelt', token: '0f', disposition: 'enabled-only' }),
   Object.freeze({
     id: 'global-disasters',
     token: '09',

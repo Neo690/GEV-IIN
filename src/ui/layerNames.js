@@ -62,6 +62,7 @@ export const LAYER_NAME_KEYS = Object.freeze({
   'private-wifi': msg('Private Wi-Fi'),
   'device-sweep': msg('Device Sweep'),
   'conflict-events': msg('Conflict events (7d)'),
+  gdelt: msg('GDELT events (1h)'),
   insider: msg('Insider filings (Form 4)'),
   'osm-places': msg('OSM Places'),
 });

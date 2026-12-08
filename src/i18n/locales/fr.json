@@ -1795,6 +1795,26 @@
   "Military Flights": "Vols militaires",
   "Earthquakes (24h)": "Séismes (24 h)",
   "Conflict events (7d)": "Événements de conflit (7 j)",
+  "GDELT events (1h)": "Événements GDELT (1 h)",
+  "Material conflict": "Conflit matériel",
+  "Verbal conflict": "Conflit verbal",
+  "Material cooperation": "Coopération matérielle",
+  "Verbal cooperation": "Coopération verbale",
+  "Last hour": "Dernière heure",
+  "GDELT feed unavailable": "Flux GDELT indisponible",
+  "Latest GDELT events": "Derniers événements GDELT",
+  "Top {shown} of {total}": "Top {shown} sur {total}",
+  "Cached": "En cache",
+  "{count} files missing": {
+    "one": "{count} fichier manquant",
+    "many": "{count} fichiers manquants",
+    "other": "{count} fichiers manquants"
+  },
+  "{count} mentions": {
+    "one": "{count} mention signalée",
+    "many": "{count} mentions au total",
+    "other": "{count} mentions signalées"
+  },
   "Insider filings (Form 4)": "Déclarations d'initiés (Form 4)",
   "Earthquakes (EMSC)": "Séismes (EMSC)",
   "Satellites": "Satellites",

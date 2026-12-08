@@ -37,6 +37,12 @@ import {
   normalizeKpSeries,
 } from '../layers/spaceWeather/records.js';
 import {
+  GDELT_WINDOW_FILES,
+  collectGdeltSnapshot,
+} from '../layers/gdelt/feed.js';
+import { MAX_GDELT_EVENTS } from '../layers/gdelt/records.js';
+import { unzipSingleEntry } from '../layers/gdelt/zip.js';
+import {
   normalizeRadioBrowserStation,
   publicRadioStation,
 } from '../sources/radioBrowser.js';
@@ -1204,6 +1210,51 @@ export async function spaceWeatherResponse({
 }
 
 /**
+ * `/api/gdelt` — the GDELT 2.0 events snapshot, built in the page from the
+ * same archive reads the server route makes. GDELT sends CORS headers, so the
+ * shell can read the archives directly; only the ZIP inflation differs.
+ *
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl]
+ * @param {() => number} [options.now]
+ * @param {number} [options.windowFiles]
+ * @param {number} [options.maxEvents]
+ * @returns {Promise<Response>}
+ */
+export async function gdeltResponse({
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  now = () => Date.now(),
+  windowFiles = GDELT_WINDOW_FILES,
+  maxEvents = MAX_GDELT_EVENTS,
+} = {}) {
+  const timeout = globalThis.AbortSignal?.timeout;
+  const signal = typeof timeout === 'function' ? timeout(20_000) : undefined;
+  try {
+    const snapshot = await collectGdeltSnapshot({
+      fetchImpl,
+      unzip: unzipSingleEntry,
+      now,
+      windowFiles,
+      maxEvents,
+      signal,
+    });
+    return jsonResponse(200, {
+      ok: true,
+      provider: 'gdelt',
+      error: null,
+      ...snapshot,
+    });
+  } catch (error) {
+    return jsonResponse(503, {
+      ok: false,
+      provider: null,
+      error: error?.code === 'unparseable' ? 'unparseable' : 'upstream',
+      generatedAt: now(),
+    });
+  }
+}
+
+/**
  * The Provider Settings status this build renders: the same registry the
  * desktop server serves, marked against the app's own store so that a key the
  * user saved here gets the same REMOVE control the desktop panel offers for a
@@ -1248,6 +1299,8 @@ const ROUTES = {
     terrainHeightsResponse({ search, upstream: context.upstream }),
   '/api/radiation': (search, context) =>
     radiationResponse({ upstream: context.upstream }),
+  '/api/gdelt': (search, context) =>
+    gdeltResponse({ fetchImpl: context.fetch }),
   '/api/space-weather': (search, context) =>
     spaceWeatherResponse({ upstream: context.upstream }),
   // `/api/vessels` is deliberately absent: only the shell can reach a relais
@@ -1274,6 +1327,7 @@ export function installInAppApi({
   if (!inShell(location) || typeof fetchImpl !== 'function') return false;
   if (fetchImpl.__gevInAppApi) return false;
   const context = {
+    fetch: fetchImpl,
     upstream: upstream || ((input) => fetchImpl(input, { cache: 'no-store' })),
   };
   const shim = async (input, init) => {

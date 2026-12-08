@@ -32,6 +32,7 @@ import { createApplicationFishingEffort } from './layers/fishingEffort.js';
 import { createApplicationEarthquakes } from './layers/earthquakes.js';
 import { createApplicationEmscSeismic } from './layers/emscSeismic.js';
 import { createApplicationConflictEvents } from './layers/conflictEvents.js';
+import { createApplicationGdelt } from './layers/gdelt.js';
 import { createApplicationInsider } from './layers/insider.js';
 import { createApplicationGlobalDisasters } from './layers/disasters.js';
 import { createApplicationAiAgent } from './layers/aiAgent.js';
@@ -152,6 +153,7 @@ export function createApplicationCatalog({
         createApplicationEarthquakes({ source: sources.earthquakes }),
         createApplicationEmscSeismic({ source: sources.emsc }),
         createApplicationConflictEvents(),
+        createApplicationGdelt(),
         createApplicationInsider(),
         createApplicationGlobalDisasters(),
         createApplicationAiAgent(),
