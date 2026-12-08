@@ -416,6 +416,26 @@
   "Live Flights": "Vuelos en vivo",
   "Earthquakes (24h)": "Terremotos (24 h)",
   "Conflict events (7d)": "Eventos de conflicto (7 d)",
+  "GDELT events (1h)": "Eventos GDELT (1 h)",
+  "Material conflict": "Conflicto material",
+  "Verbal conflict": "Conflicto verbal",
+  "Material cooperation": "Cooperación material",
+  "Verbal cooperation": "Cooperación verbal",
+  "Last hour": "Última hora",
+  "GDELT feed unavailable": "Fuente GDELT no disponible",
+  "Latest GDELT events": "Últimos eventos GDELT",
+  "Top {shown} of {total}": "Top {shown} de {total}",
+  "Cached": "En caché",
+  "{count} files missing": {
+    "one": "{count} archivo faltante",
+    "many": "{count} archivos faltantes",
+    "other": "{count} archivos faltantes"
+  },
+  "{count} mentions": {
+    "one": "{count} mención",
+    "many": "{count} menciones",
+    "other": "{count} menciones"
+  },
   "Insider filings (Form 4)": "Declaraciones de iniciados (Form 4)",
   "Earthquakes (EMSC)": "Terremotos (EMSC)",
   "No selected data layers": "No hay capas de datos seleccionadas",

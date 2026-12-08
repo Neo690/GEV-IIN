@@ -40,6 +40,14 @@ export const ACLED_CREDIT = {
     'Data: ACLED (Armed Conflict Location &amp; Event Data) · ' +
     '<a href="https://acleddata.com" target="_blank" rel="noopener">acleddata.com</a>',
 };
+/** GDELT supplies cockpit fallback headlines and the GDELT 2.0 events layer. */
+export const GDELT_CREDIT = {
+  key: 'gdelt',
+  html:
+    'Cockpit regional headlines &amp; GDELT 2.0 events: ' +
+    '<a href="https://www.gdeltproject.org/about.html" target="_blank" rel="noopener">GDELT Project</a> ' +
+    '(location-matched article links and geocoded event records; publisher terms apply)',
+};
 
 const osmDisplays = new WeakMap();
 
@@ -269,13 +277,7 @@ export const DATA_CREDITS = [
       '<a href="https://policies.google.com/terms" target="_blank" rel="noopener">Google News RSS</a> ' +
       '(location-matched article links; publisher terms apply)',
   },
-  {
-    key: 'gdelt',
-    html:
-      'Cockpit regional headlines: ' +
-      '<a href="https://www.gdeltproject.org/about.html" target="_blank" rel="noopener">GDELT Project</a> ' +
-      '(location-matched article links; publisher terms apply)',
-  },
+  GDELT_CREDIT,
   {
     key: 'austin-cctv',
     html:

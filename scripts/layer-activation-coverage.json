@@ -2,7 +2,7 @@
   "version": 1,
   "description": "Coverage contract for scripts/qa-layer-activation-matrix.mjs. Every runtime layer id must be listed with at least one network fixture id OR a specific, reviewable exception. The matrix validates this file against the runtime layer registry and fails closed on a missing, orphaned or contradictory entry. The contract block is the ratchet: fixture-backed coverage may only rise and exceptions may only fall without a deliberate edit to those numbers.",
   "contract": {
-    "fixtureBackedMin": 37,
+    "fixtureBackedMin": 38,
     "exceptionsMax": 17
   },
   "layers": {
@@ -45,6 +45,11 @@
       "fixtures": ["conflicts"],
       "data": { "kind": "count", "min": 1 },
       "credit": "ACLED"
+    },
+    "gdelt": {
+      "fixtures": ["gdelt"],
+      "data": { "kind": "count", "min": 1 },
+      "credit": "GDELT"
     },
     "insider": {
       "fixtures": ["insider"],

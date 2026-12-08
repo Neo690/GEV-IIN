@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
 import { PbfWriter } from 'pbf';
 
 import {
@@ -7,6 +8,7 @@ import {
   firePerimetersResponse,
   firmsResponse,
   firmsStatusResponse,
+  gdeltResponse,
   gbfsResponse,
   militaryInstallationsResponse,
   radiationResponse,
@@ -909,4 +911,109 @@ test('the in-app shell serves the key registry with the desktop removal control,
       Object.defineProperty(globalThis, 'localStorage', savedStorage);
     else delete globalThis.localStorage;
   }
+});
+
+const GDELT_NOW = Date.UTC(2026, 11, 8, 13, 31, 0);
+
+const GDELT_FIELDS = {
+  0: '1234567890',
+  1: '20261208',
+  5: 'USA',
+  6: 'United States',
+  7: 'US',
+  15: 'RUS',
+  16: 'Russia',
+  17: 'RS',
+  26: '190',
+  28: '19',
+  29: '4',
+  31: '12',
+  32: '3',
+  33: '4',
+  34: '-2.5',
+  51: '4',
+  52: 'Austin, Texas, United States',
+  53: 'US',
+  56: '30.2672',
+  57: '-97.7431',
+  59: '20261208133000',
+  60: 'https://example.test/story',
+};
+
+function gdeltExportRow(overrides = {}) {
+  const fields = Array.from({ length: 61 }, () => '');
+  for (const [index, value] of Object.entries(GDELT_FIELDS))
+    fields[Number(index)] = String(value);
+  for (const [index, value] of Object.entries(overrides))
+    fields[Number(index)] = value == null ? '' : String(value);
+  return fields;
+}
+
+function gdeltZip(text, { uncompressedSize = Buffer.byteLength(text) } = {}) {
+  const name = Buffer.from('gdelt.export.CSV');
+  const data = Buffer.from(text);
+  const compressed = deflateRawSync(data);
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt16LE(0, 6);
+  header.writeUInt16LE(8, 8);
+  header.writeUInt32LE(compressed.length, 18);
+  header.writeUInt32LE(uncompressedSize, 22);
+  header.writeUInt16LE(name.length, 26);
+  header.writeUInt16LE(0, 28);
+  return Buffer.concat([header, name, compressed]);
+}
+
+function gdeltLastUpdate() {
+  return '123 hash http://data.gdeltproject.org/gdeltv2/20261208133000.export.CSV.zip\n124 hash http://data.gdeltproject.org/gdeltv2/20261208133000.mentions.CSV.zip\n';
+}
+
+test('gdeltResponse inflates and deduplicates GDELT archives in the shell', async () => {
+  const zip = gdeltZip(gdeltExportRow().join('\t'));
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('lastupdate.txt'))
+      return new Response(gdeltLastUpdate(), {
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+      });
+    return new Response(zip, {
+      status: 200,
+      headers: { 'content-type': 'application/zip' },
+    });
+  };
+  const response = await gdeltResponse({
+    fetchImpl,
+    now: () => GDELT_NOW,
+    windowFiles: 3,
+    maxEvents: 10,
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.provider, 'gdelt');
+  assert.equal(body.rows.length, 1);
+  assert.equal(body.rows[0].stableId, 'gdelt:1234567890');
+  assert.equal(body.rows[0].type, 'Fight');
+});
+
+test('gdeltResponse refuses an oversized GDELT archive', async () => {
+  const zip = gdeltZip(gdeltExportRow().join('\t'), {
+    uncompressedSize: 64 * 1024 * 1024,
+  });
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('lastupdate.txt'))
+      return new Response(gdeltLastUpdate(), { status: 200 });
+    return new Response(zip, { status: 200 });
+  };
+  const response = await gdeltResponse({ fetchImpl, now: () => GDELT_NOW });
+  assert.equal(response.status, 503);
+});
+
+test('gdeltResponse reports an upstream failure without throwing', async () => {
+  const response = await gdeltResponse({
+    fetchImpl: async () => new Response('down', { status: 503 }),
+    now: () => GDELT_NOW,
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, 'upstream');
 });

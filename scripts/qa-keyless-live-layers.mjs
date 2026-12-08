@@ -115,7 +115,7 @@ const C = {
 };
 
 /**
- * The gate's contract. These 15 layers were the temporary live pass; keeping
+ * The gate's contract. These 16 layers were the temporary live pass; keeping
  * them in one list makes the policy for each upstream reviewable. The list is
  * an execution policy, not the inventory: validateKeylessInventory() derives
  * the full keyless candidate set from the layers' key declarations and
@@ -207,7 +207,7 @@ export const KEYED_LAYERS = [
  * must either join the live pass or deliberately change this number.
  */
 export const KEYLESS_CANARY_CONTRACT = Object.freeze({
-  includedMin: 15,
+  includedMin: 16,
   excludedMax: 35,
 });
 
@@ -215,6 +215,7 @@ export const KEYLESS_CANARY_DECISIONS = Object.freeze({
   earthquakes: Object.freeze({ decision: 'include' }),
   'emsc-seismic': Object.freeze({ decision: 'include' }),
   'global-disasters': Object.freeze({ decision: 'include' }),
+  gdelt: Object.freeze({ decision: 'include' }),
   satellites: Object.freeze({ decision: 'include' }),
   'space-weather': Object.freeze({ decision: 'include' }),
   'weather-radar': Object.freeze({ decision: 'include' }),
@@ -473,6 +474,17 @@ export const KEYLESS_LAYERS = [
     provider: 'GBFS',
     expect: { min: 1 },
     timeoutMs: 60_000,
+  },
+  {
+    id: 'gdelt',
+    provider: 'GDELT 2.0',
+    expect: { min: 1 },
+    timeoutMs: 90_000,
+    externalFailure: {
+      evidencePrefix: '/api/gdelt',
+      reason:
+        'GDELT can fail upstream while the app proxy is healthy; the layer then has no fresh event snapshot.',
+    },
   },
 ];
 
