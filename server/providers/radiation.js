@@ -1,8 +1,10 @@
 import {
   MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK,
   RADIATION_NETWORKS,
   SAFECAST_MAX_AGE_MS,
   WOSTRAHLUNG_FEEDS,
+  capStationsPerNetwork,
   dedupeStations,
   normalizeBfsSnapshot,
   normalizeCanadaSnapshot,
@@ -66,12 +68,13 @@ const NETWORKS = Object.freeze([
   Object.freeze({
     id: 'bfs',
     url: () => BFS_URL,
-    decode: normalizeBfsSnapshot,
+    decode: (payload, _now, options) => normalizeBfsSnapshot(payload, options),
   }),
   Object.freeze({
     id: 'canada',
     url: () => CANADA_URL,
-    decode: normalizeCanadaSnapshot,
+    decode: (payload, _now, options) =>
+      normalizeCanadaSnapshot(payload, options),
   }),
   Object.freeze({
     id: 'safecast',
@@ -79,17 +82,20 @@ const NETWORKS = Object.freeze([
       `${SAFECAST_URL}?per_page=${SAFECAST_LIMIT}&since=${encodeURIComponent(
         new Date(now - SAFECAST_MAX_AGE_MS).toISOString(),
       )}`,
-    decode: (payload, now) => normalizeSafecastSnapshot(payload, { now }),
+    decode: (payload, now, options) =>
+      normalizeSafecastSnapshot(payload, { now, ...options }),
   }),
   Object.freeze({
     id: 'radmon',
     url: () => RADMON_URL,
-    decode: normalizeRadmonSnapshot,
+    decode: (payload, _now, options) =>
+      normalizeRadmonSnapshot(payload, options),
   }),
   Object.freeze({
     id: 'uradmonitor',
     url: () => URADMONITOR_URL,
-    decode: (payload, now) => normalizeUradmonitorSnapshot(payload, { now }),
+    decode: (payload, now, options) =>
+      normalizeUradmonitorSnapshot(payload, { now, ...options }),
     /**
      * The only account-gated network here: it answers the units one account
      * owns or was granted, and refuses every other unit. `null` means the keys
@@ -188,11 +194,17 @@ export function radiationProxy({
             AbortSignal.timeout(timeoutMs),
             headers,
           );
-          const rows = network.decode(payload, clock);
+          let truncated = false;
+          const rows = network.decode(payload, clock, {
+            maxStations: MAX_STATIONS_PER_NETWORK,
+            onTruncated: () => {
+              truncated = true;
+            },
+          });
           if (!rows) throw new Error('invalid_snapshot');
           return {
             rows: rows.slice(0, feed.limit),
-            truncated: rows.length > feed.limit,
+            truncated: truncated || rows.length > feed.limit,
           };
         }),
       );
@@ -200,19 +212,35 @@ export function radiationProxy({
         (result) => result.status === 'fulfilled',
       );
       if (!answered.length) throw new Error('upstream_unavailable');
+      const combined = answered.flatMap((result) => result.value.rows);
+      const rows = capStationsPerNetwork(combined, MAX_STATIONS_PER_NETWORK);
       return {
-        rows: answered.flatMap((result) => result.value.rows),
+        rows,
         partial: answered.length < results.length,
-        truncated: answered.some((result) => result.value.truncated),
+        truncated:
+          answered.some((result) => result.value.truncated) ||
+          combined.length > rows.length,
       };
     }
     const signal = AbortSignal.timeout(timeoutMs);
     const payload = await readJson(network.url(clock), signal, headers);
-    const rows = network.decode(payload, clock);
-    if (!rows) throw new Error('invalid_snapshot');
-    // Every decoder already stops at MAX_STATIONS; the snapshot's own budget
-    // is applied once, after the merge, below.
-    return { rows, partial: false, truncated: false };
+    let truncated = false;
+    const decoded = network.decode(payload, clock, {
+      maxStations: MAX_STATIONS_PER_NETWORK,
+      onTruncated: () => {
+        truncated = true;
+      },
+    });
+    if (!decoded) throw new Error('invalid_snapshot');
+    // Spend the network's share while acquiring it, so its cache cannot grow
+    // to the global snapshot budget before the merge. The decoder already
+    // stopped at that share; this is the defensive boundary for custom sources.
+    const rows = capStationsPerNetwork(decoded, MAX_STATIONS_PER_NETWORK);
+    return {
+      rows,
+      partial: false,
+      truncated: truncated || decoded.length > rows.length,
+    };
   }
 
   async function loadSpace() {
@@ -324,12 +352,14 @@ export function radiationProxy({
     );
     const spaceReadings = await acquireSpace().catch(() => null);
     // A row an aggregator relays can repeat a primary network's reading, so
-    // merge before counting and before the budget: the cap is then spent on
+    // merge before counting and before the budget: the counts then describe
     // distinct stations, and the per-network counts add up to the rows drawn.
     const merged = dedupeStations(results.flatMap(({ rows }) => rows));
     const before = new Map();
     for (const station of merged)
       before.set(station.network, (before.get(station.network) || 0) + 1);
+    // Each network was capped while acquired; the shared budget is now the
+    // only cap left, so a large network cannot crowd the others out entirely.
     const stations = merged.slice(0, MAX_STATIONS);
     const counts = new Map();
     for (const station of stations)
@@ -337,8 +367,8 @@ export function radiationProxy({
     const sources = [];
     for (const { network, fetchedAt, stale, partial, truncated } of results) {
       const failure = failures.get(network.id);
-      // A network that lost rows to the snapshot's budget says so too, not
-      // only one that hit its own feed cap.
+      // A network that lost rows to its per-network share or the snapshot's
+      // budget says so too, not only one that hit its own feed cap.
       const cut = (before.get(network.id) || 0) > (counts.get(network.id) || 0);
       sources.push({
         id: network.id,
@@ -349,9 +379,9 @@ export function radiationProxy({
         // Some, not all, of a network's feeds answered: the rows are real but
         // the region is not complete.
         ...(partial ? { partial: true } : {}),
-        // A feed answered more stations than its cap allows, or the global
-        // budget ran out before this network: the snapshot holds only the
-        // first rows, and the count is what was kept.
+        // A feed answered more stations than its cap allows, or the network
+        // share or global budget ran out before this network: the snapshot
+        // holds only the first rows, and the count is what was kept.
         ...(truncated || cut ? { truncated: true } : {}),
         ...(stale ? { stale: true } : {}),
         ...(fetchedAt ? { fetchedAt } : {}),

@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DOSE_BANDS,
+  MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK,
   READING_LABEL_CELL_DEG,
   READING_LABEL_LIMIT,
   SAFECAST_CPM_PER_USVH,
+  capStationsPerNetwork,
   dedupeStations,
   doseBand,
   formatDose,
@@ -17,6 +20,7 @@ import {
   normalizeSpaceReadings,
   normalizeUradmonitorSnapshot,
   normalizeWostrahlungSnapshot,
+  WOSTRAHLUNG_FEEDS,
   readingLabel,
   readingsInView,
 } from './records.js';
@@ -70,6 +74,68 @@ test('BfS hourly values are kept in µSv/h and unplaceable rows are dropped', ()
     at: '2026-10-24T20:00:00.000Z',
   });
   assert.equal(normalizeBfsSnapshot({}, {}), null);
+});
+
+test('a decoder keeps exactly the network share and flags only overflow', () => {
+  assert.ok(
+    MAX_STATIONS_PER_NETWORK < MAX_STATIONS,
+    'a network share must leave room in the snapshot budget for other networks',
+  );
+  const features = (count) =>
+    Array.from({ length: count }, (_, index) =>
+      feature(10 + (index % 100) / 100, 50 + (index % 80) / 100, {
+        kenn: `station-${index}`,
+        value: 0.1,
+      }),
+    );
+  let truncated = false;
+  const exact = normalizeBfsSnapshot(
+    { features: features(MAX_STATIONS_PER_NETWORK) },
+    {
+      onTruncated: () => {
+        truncated = true;
+      },
+    },
+  );
+  assert.equal(exact.length, MAX_STATIONS_PER_NETWORK);
+  assert.equal(truncated, false, 'exactly at the cap is not truncated');
+
+  truncated = false;
+  const over = normalizeBfsSnapshot(
+    { features: features(MAX_STATIONS_PER_NETWORK + 1) },
+    {
+      onTruncated: () => {
+        truncated = true;
+      },
+    },
+  );
+  assert.equal(over.length, MAX_STATIONS_PER_NETWORK);
+  assert.equal(truncated, true, 'one valid row beyond the cap is truncated');
+});
+
+test('the per-network cap helper gives every network its own share', () => {
+  const rows = [
+    ...Array.from({ length: 3000 }, (_, index) => ({
+      id: `bfs-${index}`,
+      network: 'bfs',
+    })),
+    ...Array.from({ length: 100 }, (_, index) => ({
+      id: `safecast-${index}`,
+      network: 'safecast',
+    })),
+  ];
+  const capped = capStationsPerNetwork(rows);
+  const counts = new Map();
+  for (const row of capped)
+    counts.set(row.network, (counts.get(row.network) || 0) + 1);
+  assert.equal(counts.get('bfs'), MAX_STATIONS_PER_NETWORK);
+  assert.equal(counts.get('safecast'), 100);
+  assert.equal(capped.length, MAX_STATIONS_PER_NETWORK + 100);
+
+  const small = capStationsPerNetwork(rows, 3);
+  assert.equal(small.filter((row) => row.network === 'bfs').length, 3);
+  assert.equal(small.filter((row) => row.network === 'safecast').length, 3);
+  assert.equal(small.length, 6);
 });
 
 test('Health Canada nSv/h readings become µSv/h', () => {
@@ -158,6 +224,108 @@ const radmonSnapshot = ({
     factors,
     at,
   ]);
+
+test('the remaining decoders honor the network share', () => {
+  const now = Date.parse('2026-10-24T21:00:00Z');
+  const cases = [
+    [
+      'canada',
+      normalizeCanadaSnapshot,
+      (count) => ({
+        features: Array.from({ length: count }, (_, index) =>
+          feature(10 + (index % 100) / 100, 50 + (index % 80) / 100, {
+            OBJECTID: 7000 + index,
+            location_name: `Canada station ${index}`,
+            latest_value_nSvHr: 29,
+            time: 1792872900000,
+          }),
+        ),
+      }),
+    ],
+    [
+      'radmon',
+      normalizeRadmonSnapshot,
+      (count) =>
+        radmonSnapshot({
+          users: Array.from({ length: count }, (_, index) => `radmon-${index}`),
+          names: Array.from({ length: count }, (_, index) => `Radmon ${index}`),
+          cpms: Array.from({ length: count }, () => '20.4'),
+          statuses: Array.from({ length: count }, () => '0'),
+          lats: Array.from({ length: count }, () => '40.3783'),
+          lons: Array.from({ length: count }, () => '-3.53188'),
+          factors: Array.from({ length: count }, () => '0.0057'),
+          at: 1792876968,
+        }),
+    ],
+    [
+      'safecast',
+      normalizeSafecastSnapshot,
+      (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: 100000 + index,
+          value: 334,
+          unit: 'cpm',
+          latitude: 40 + (index % 80) / 1000,
+          longitude: 5 + (index % 100) / 1000,
+          captured_at: '2026-10-24T20:00:00Z',
+        })),
+    ],
+    [
+      'uradmonitor',
+      normalizeUradmonitorSnapshot,
+      (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: `unit-${index}`,
+          status: 1,
+          last_cpm: 20,
+          factor: 0.01,
+          timelast: now / 1000 - 600,
+          latitude: 48.85 + (index % 100) / 1000,
+          longitude: 2.35,
+          city: 'Paris',
+          country: 'FR',
+        })),
+    ],
+    [
+      'wostrahlung',
+      (payload, options) =>
+        normalizeWostrahlungSnapshot(payload, options.now, options),
+      (count) => ({
+        unit: 'µSv/h',
+        stations: Array.from({ length: count }, (_, index) => ({
+          id: `WO-${index}`,
+          name: `Wostrahlung ${index}`,
+          cc: 'FI',
+          src: 'fi',
+          lat: 60 + (index % 80) / 1000,
+          lon: 24,
+          v: 0.05,
+          ts: '2026-10-24T20:00:00Z',
+        })),
+      }),
+    ],
+  ];
+  for (const [name, normalize, payload] of cases) {
+    for (const limit of [3, MAX_STATIONS_PER_NETWORK]) {
+      for (const count of [limit, limit + 1]) {
+        let truncated = false;
+        const rows = normalize(payload(count), {
+          now,
+          maxStations: limit,
+          onTruncated: () => {
+            truncated = true;
+          },
+        });
+        assert.equal(rows.length, limit, `${name}: ${limit}/${count}`);
+        assert.equal(
+          truncated,
+          count > limit,
+          `${name}: truncation at ${limit}/${count}`,
+        );
+      }
+    }
+  }
+});
 
 test('radmon station counts become µSv/h with their own factor', () => {
   const rows = normalizeRadmonSnapshot(
@@ -334,6 +502,20 @@ test('Wostrahlung rows keep their upstream and refuse an unknown unit', () => {
   assert.equal(normalizeWostrahlungSnapshot(null), null);
 });
 
+test('Wostrahlung reads the EU and US feeds with their own caps', () => {
+  assert.deepEqual(
+    WOSTRAHLUNG_FEEDS.map((feed) => [
+      feed.id,
+      new URL(feed.url).pathname,
+      feed.limit,
+    ]),
+    [
+      ['eu', '/api/eu', 1400],
+      ['us', '/api/us', 200],
+    ],
+  );
+});
+
 test('a station republished by an aggregator is kept once, from its primary', () => {
   const rows = [
     { id: 'a', network: 'bfs', lat: 50.0, lon: 10.0, usvh: 0.1 },
@@ -430,6 +612,32 @@ test('a server snapshot keeps known networks only and rejects undated answers', 
   assert.equal(snapshot.fetchedAt, 1792900000000);
   assert.equal(snapshot.space.band, 'calm');
   assert.equal(normalizeRadiationSnapshot({ stations: [] }), null);
+});
+
+test('the client snapshot applies each network share before the global budget', () => {
+  const stations = [
+    ...Array.from({ length: 5000 }, (_, index) => ({
+      id: `bfs-${index}`,
+      network: 'bfs',
+      lat: 50,
+      lon: 10,
+      usvh: 0.1,
+    })),
+    ...Array.from({ length: 100 }, (_, index) => ({
+      id: `safecast-${index}`,
+      network: 'safecast',
+      lat: 40,
+      lon: 5,
+      usvh: 0.2,
+    })),
+  ];
+  const snapshot = normalizeRadiationSnapshot({ fetchedAt: 1, stations });
+  const counts = new Map();
+  for (const row of snapshot.stations)
+    counts.set(row.network, (counts.get(row.network) || 0) + 1);
+  assert.equal(counts.get('bfs'), MAX_STATIONS_PER_NETWORK);
+  assert.equal(counts.get('safecast'), 100, 'the other network keeps its rows');
+  assert.equal(snapshot.stations.length, MAX_STATIONS_PER_NETWORK + 100);
 });
 
 test('the in-view list is worst-first, bounded, and clipped to the camera', () => {

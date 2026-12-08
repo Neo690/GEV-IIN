@@ -114,11 +114,80 @@ export const READING_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 /** Safecast is a volunteer archive: keep its window wider and flag the age. */
 export const SAFECAST_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 /**
- * Bound on one snapshot's stations, whatever the networks send. It leaves room
- * for the five keyless networks, Wostrahlung among them with two regional
- * feeds whose own caps keep it from crowding the others out.
+ * Bound on one snapshot's stations, whatever the networks send. The snapshot
+ * is a shared display and transport budget, so it is deliberately larger than
+ * any one network's share.
  */
 export const MAX_STATIONS = 5000;
+
+/**
+ * Bound on what one network may contribute to a snapshot.
+ *
+ * Without this, one upstream that returns thousands of rows can spend the
+ * whole snapshot budget before the other networks are merged. Two thousand
+ * leaves the live BfS and Wostrahlung populations intact while keeping any
+ * single network to two fifths of the 5,000-row snapshot budget.
+ */
+export const MAX_STATIONS_PER_NETWORK = 2000;
+
+/**
+ * A shared admission sink: it enforces a per-network cap while a decoder
+ * reads, and reports the first row that did not fit. The callback is what
+ * makes the cap exact: it fires only when a valid row exists beyond the cap,
+ * so a payload with exactly `maxStations` rows is not marked truncated.
+ * @param {object} [options]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
+ * @returns {{rows: Array<object>, full: boolean, push: (row: object) => boolean}}
+ */
+function stationSink({
+  maxStations = MAX_STATIONS_PER_NETWORK,
+  onTruncated,
+} = {}) {
+  const cap = Number.isFinite(maxStations)
+    ? Math.max(0, Math.floor(maxStations))
+    : MAX_STATIONS_PER_NETWORK;
+  const rows = [];
+  let full = false;
+  return {
+    rows,
+    get full() {
+      return full;
+    },
+    push(row) {
+      if (full) return false;
+      if (rows.length >= cap) {
+        full = true;
+        if (typeof onTruncated === 'function') onTruncated();
+        return false;
+      }
+      rows.push(row);
+      return true;
+    },
+  };
+}
+
+/**
+ * Keep at most `limit` rows for each network, preserving the incoming order.
+ * @param {Array<object>} rows Normalized station rows.
+ * @param {number} [limit] Per-network row cap.
+ * @returns {Array<object>}
+ */
+export function capStationsPerNetwork(rows, limit = MAX_STATIONS_PER_NETWORK) {
+  if (!Array.isArray(rows)) return [];
+  const sinks = new Map();
+  const kept = [];
+  for (const row of rows) {
+    const network = row?.network;
+    let sink = sinks.get(network);
+    if (!sink) {
+      sink = stationSink({ maxStations: limit });
+      sinks.set(network, sink);
+    }
+    if (!sink.full && sink.push(row)) kept.push(row);
+  }
+  return kept;
+}
 
 const isFiniteNumber = (value) => Number.isFinite(value);
 
@@ -176,14 +245,17 @@ function station(row) {
 /**
  * BfS ODL `odlinfo_odl_1h_latest`: one hourly gamma value per station.
  * @param {object} payload GeoJSON FeatureCollection.
+ * @param {object} [options]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null} Rows, or null when the payload is not one.
  */
-export function normalizeBfsSnapshot(payload) {
+export function normalizeBfsSnapshot(payload, options = {}) {
   const features = payload?.features;
   if (!Array.isArray(features)) return null;
-  const rows = [];
+  const sink = stationSink(options);
   for (const feature of features) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     const geometry = feature?.geometry;
     const properties = feature?.properties;
     if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates))
@@ -198,22 +270,25 @@ export function normalizeBfsSnapshot(payload) {
       usvh: properties?.value,
       at: isoTime(properties?.end_measure || properties?.start_measure),
     });
-    if (row) rows.push(row);
+    if (row && !sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /**
  * Health Canada FPSN readings: nSv/h in `latest_value_nSvHr`.
  * @param {object} payload GeoJSON FeatureCollection.
+ * @param {object} [options]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null}
  */
-export function normalizeCanadaSnapshot(payload) {
+export function normalizeCanadaSnapshot(payload, options = {}) {
   const features = payload?.features;
   if (!Array.isArray(features)) return null;
-  const rows = [];
+  const sink = stationSink(options);
   for (const feature of features) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     const geometry = feature?.geometry;
     const properties = feature?.properties;
     if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates))
@@ -230,9 +305,9 @@ export function normalizeCanadaSnapshot(payload) {
       usvh: nSvHr / 1000,
       at: isoTime(properties?.time),
     });
-    if (row) rows.push(row);
+    if (row && !sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /**
@@ -242,16 +317,23 @@ export function normalizeCanadaSnapshot(payload) {
  * @param {object} [options]
  * @param {number} [options.now]
  * @param {number} [options.maxAgeMs]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null}
  */
 export function normalizeSafecastSnapshot(
   payload,
-  { now = Date.now(), maxAgeMs = SAFECAST_MAX_AGE_MS } = {},
+  {
+    now = Date.now(),
+    maxAgeMs = SAFECAST_MAX_AGE_MS,
+    maxStations = MAX_STATIONS_PER_NETWORK,
+    onTruncated,
+  } = {},
 ) {
   if (!Array.isArray(payload)) return null;
-  const rows = [];
+  const sink = stationSink({ maxStations, onTruncated });
   for (const measurement of payload) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     const value = coordinate(measurement?.value);
     if (value === null || value < 0) continue;
     const unit = String(measurement?.unit || '').toLowerCase();
@@ -270,9 +352,9 @@ export function normalizeSafecastSnapshot(
       at,
       estimated: unit === 'cpm',
     });
-    if (row) rows.push(row);
+    if (row && !sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /**
@@ -301,9 +383,12 @@ const RADMON = Object.freeze({
  * service is not a background reading. Each reading is the station's count
  * rate scaled by the factor its owner published for that counter.
  * @param {unknown} payload The combined-list array.
+ * @param {object} [options]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null}
  */
-export function normalizeRadmonSnapshot(payload) {
+export function normalizeRadmonSnapshot(payload, options = {}) {
   if (!Array.isArray(payload) || payload.length <= RADMON.generatedAt)
     return null;
   const users = payload[RADMON.users];
@@ -317,10 +402,10 @@ export function normalizeRadmonSnapshot(payload) {
   if (!columns.every(Array.isArray)) return null;
   const at = isoTime(payload[RADMON.generatedAt], { seconds: true });
   const names = Array.isArray(locations) ? locations : [];
-  const rows = [];
+  const sink = stationSink(options);
   const length = Math.min(...columns.map((column) => column.length));
   for (let index = 0; index < length; index += 1) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     if (String(statuses[index]) !== '0') continue;
     const cpm = coordinate(cpms[index]);
     const factor = coordinate(factors[index]);
@@ -336,9 +421,9 @@ export function normalizeRadmonSnapshot(payload) {
       at,
       estimated: true,
     });
-    if (row) rows.push(row);
+    if (row && !sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /**
@@ -357,16 +442,23 @@ export function normalizeRadmonSnapshot(payload) {
  * @param {object} [options]
  * @param {number} [options.now]
  * @param {number} [options.maxAgeMs]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null}
  */
 export function normalizeUradmonitorSnapshot(
   payload,
-  { now = Date.now(), maxAgeMs = READING_MAX_AGE_MS } = {},
+  {
+    now = Date.now(),
+    maxAgeMs = READING_MAX_AGE_MS,
+    maxStations = MAX_STATIONS_PER_NETWORK,
+    onTruncated,
+  } = {},
 ) {
   if (!Array.isArray(payload)) return null;
-  const rows = [];
+  const sink = stationSink({ maxStations, onTruncated });
   for (const unit of payload) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     if (!unit || typeof unit !== 'object') continue;
     // 1 is online; null is a unit that stopped reporting.
     if (Number(unit.status) !== 1) continue;
@@ -393,9 +485,9 @@ export function normalizeUradmonitorSnapshot(
       at,
       estimated: true,
     });
-    if (row) rows.push(row);
+    if (row && !sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /**
@@ -453,9 +545,16 @@ export const WOSTRAHLUNG_UPSTREAM = Object.freeze({
  * tell it apart from a current one.
  * @param {unknown} payload `{ unit, updated, stations: [...] }`.
  * @param {number} [now] Clock for the freshness window.
+ * @param {object} [options]
+ * @param {number} [options.maxStations]
+ * @param {() => void} [options.onTruncated]
  * @returns {Array<object>|null} Rows, or null when the payload is not a feed.
  */
-export function normalizeWostrahlungSnapshot(payload, now = Date.now()) {
+export function normalizeWostrahlungSnapshot(
+  payload,
+  now = Date.now(),
+  options = {},
+) {
   if (!payload || typeof payload !== 'object') return null;
   const clock = isFiniteNumber(now) ? now : Date.now();
   const entries = payload.stations;
@@ -469,10 +568,10 @@ export function normalizeWostrahlungSnapshot(payload, now = Date.now()) {
         ? 1 / 1000
         : null;
   if (scale === null) return null;
-  const rows = [];
+  const sink = stationSink(options);
   const seen = new Set();
   for (const entry of entries) {
-    if (rows.length >= MAX_STATIONS) break;
+    if (sink.full) break;
     if (!entry || typeof entry !== 'object') continue;
     const value = coordinate(entry.v);
     if (value === null || value < 0) continue;
@@ -496,9 +595,9 @@ export function normalizeWostrahlungSnapshot(payload, now = Date.now()) {
     });
     if (!row) continue;
     if (id) seen.add(id);
-    rows.push(row);
+    if (!sink.push(row)) break;
   }
-  return rows;
+  return sink.rows;
 }
 
 /** Space-radiation bands, from GOES proton flux and the planetary K index. */
@@ -569,10 +668,21 @@ export function normalizeRadiationSnapshot(payload) {
   if (!payload || typeof payload !== 'object') return null;
   const stations = Array.isArray(payload.stations) ? payload.stations : [];
   const rows = [];
+  const sinks = new Map();
   for (const raw of stations) {
     if (rows.length >= MAX_STATIONS) break;
+    const network = raw?.network;
+    if (typeof network !== 'string' || !RADIATION_NETWORKS[network]) continue;
+    let sink = sinks.get(network);
+    if (!sink) {
+      sink = stationSink();
+      sinks.set(network, sink);
+    }
+    // Do not even build a station object once this network's share is gone;
+    // keep scanning so a later network can still take its own share.
+    if (sink.full) continue;
     const row = station(raw);
-    if (row && RADIATION_NETWORKS[row.network]) rows.push(row);
+    if (row && sink.push(row)) rows.push(row);
   }
   const fetchedAt = isFiniteNumber(payload.fetchedAt)
     ? payload.fetchedAt
