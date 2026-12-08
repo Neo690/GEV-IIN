@@ -17,11 +17,17 @@ import {
   redactSecrets,
   KEYLESS_CANARY_DECISIONS,
   KEYLESS_LAYERS,
+  activationFailure,
+  activationFailureForLayer,
+  applyParamsCheck,
+  buildLayerResult,
   classifyLayerOutcome,
   confirmDirectProviderOutage,
   directProviderProbeVerdict,
   enableLayer,
   isCredentialFailure,
+  paramsMatch,
+  readLayerParams,
   runLayerWithRetry,
   shouldRetryTimedOutVerdict,
   validateKeyedCoverage,
@@ -738,6 +744,20 @@ test('the manifest rejects non-object canary params', () => {
   }
 });
 
+test('the manifest rejects a non-boolean activation budget opt-in', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  broken.find((entry) => entry.id === 'flights').activationBudget = 'yes';
+
+  const validation = validateKeylessManifest(broken);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) =>
+      error.includes('flights: activationBudget must be a boolean'),
+    ),
+    validation.errors.join('\n'),
+  );
+});
+
 test('a live source with rows is a PASS', () => {
   const result = classify('earthquakes', snapshot({ stats: { count: 53 } }));
   assert.equal(result.status, 'PASS');
@@ -846,6 +866,151 @@ test('the flights canary applies its params before enabling the layer', async ()
   assert.deepEqual(calls[0].params, { models3d: false });
   assert.equal(calls[0].options.origin, 'qa');
   assert.equal(calls[1].enabled, true);
+});
+
+test('the activation budget fails a timed-out or over-budget layer', () => {
+  assert.equal(
+    activationFailure({ timedOut: true, enabled: false }, 100, 60_000),
+    'activation exceeded 60000 ms',
+  );
+  assert.equal(
+    activationFailure({ enabled: true }, 60_000, 60_000),
+    'activation exceeded 60000 ms',
+  );
+  assert.equal(activationFailure({ enabled: true }, 59_999, 60_000), null);
+  assert.equal(
+    activationFailure({ enabled: true }, -1, 60_000),
+    'activation duration was invalid',
+  );
+});
+
+test('a timed-out activation is never reported as enabled', async () => {
+  const manager = {
+    layers: new Map([['flights', {}]]),
+    setLayerParams: () => true,
+    setEnabled: () => new Promise(() => {}),
+  };
+
+  const result = await enableLayer(fakePage(manager), layer('flights'), 10);
+
+  assert.equal(result.timedOut, true);
+  assert.equal(result.enabled, false);
+});
+
+test('the flights canary reads models3d from the live getParams()', async () => {
+  const params = { models3d: false, models3dMode: 'proximity' };
+  const manager = {
+    layers: new Map([
+      ['flights', { module: { getParams: () => params } }],
+      [
+        'broken',
+        {
+          module: {
+            getParams() {
+              throw new Error('getParams failed');
+            },
+          },
+        },
+      ],
+    ]),
+  };
+  const page = fakePage(manager);
+
+  assert.deepEqual(await readLayerParams(page, 'flights'), params);
+  assert.equal(await readLayerParams(page, 'broken'), null);
+
+  // The manager already exposes the same guarded getParams() read.
+  const managed = fakePage({
+    layers: new Map(),
+    getLayerParams: (id) => (id === 'flights' ? params : null),
+  });
+  assert.deepEqual(await readLayerParams(managed, 'flights'), params);
+});
+
+test('only the flights layer opts into the hard activation budget', () => {
+  assert.equal(layer('flights').activationBudget, true);
+  assert.ok(
+    KEYLESS_LAYERS.filter((entry) => entry.id !== 'flights').every(
+      (entry) => entry.activationBudget === undefined,
+    ),
+  );
+  assert.equal(
+    activationFailureForLayer(
+      layer('earthquakes'),
+      { timedOut: true, enabled: false },
+      100,
+      45_000,
+    ),
+    null,
+  );
+  assert.equal(
+    activationFailureForLayer(
+      layer('flights'),
+      { timedOut: true, enabled: false },
+      100,
+      60_000,
+    ),
+    'activation exceeded 60000 ms',
+  );
+});
+
+test('the layer result reports activationMs, budgetMs and models3d', () => {
+  const result = buildLayerResult(layer('flights'), {
+    verdict: { status: 'PASS', reason: 'count 1 >= 1', count: 1 },
+    durationMs: 900,
+    totalDurationMs: 4_000,
+    activationMs: 750,
+    budgetMs: 60_000,
+    models3d: false,
+    attempts: 1,
+    maxAttempts: 1,
+    snapshot: { stats: { count: 1 } },
+    evidence: [],
+    teardown: { ok: true },
+  });
+
+  assert.equal(result.activationMs, 750);
+  assert.equal(result.budgetMs, 60_000);
+  assert.equal(result.models3d, false);
+});
+
+test('the canary refuses params the runtime did not actually apply', () => {
+  assert.equal(
+    paramsMatch(
+      { models3d: false },
+      { models3d: false, models3dMode: 'proximity' },
+    ),
+    true,
+  );
+  assert.equal(paramsMatch({ models3d: false }, { models3d: true }), false);
+  assert.equal(paramsMatch({ models3d: false }, null), false);
+  assert.equal(paramsMatch(null, null), true);
+});
+
+test('a params mismatch fails a PASS and keeps a primary failure in front', () => {
+  const flights = layer('flights');
+  const passed = {
+    verdict: { status: 'PASS', reason: 'count 1 >= 1', count: 1 },
+  };
+  const mismatch = applyParamsCheck(passed, flights, { models3d: true });
+  assert.equal(mismatch.verdict.status, 'FAIL');
+  assert.match(mismatch.verdict.reason, /canary params were not applied/);
+
+  const failed = {
+    verdict: {
+      status: 'FAIL',
+      reason: 'activation exceeded 60000 ms',
+      count: null,
+    },
+  };
+  const merged = applyParamsCheck(failed, flights, null);
+  assert.match(
+    merged.verdict.reason,
+    /^activation exceeded 60000 ms; canary params were not applied/,
+  );
+
+  const matched = applyParamsCheck(passed, flights, { models3d: false });
+  assert.equal(matched, passed);
 });
 
 test('a rejected canary param fails closed before enabling', async () => {

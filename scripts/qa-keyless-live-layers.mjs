@@ -414,6 +414,12 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
       errors.push(`${label}: timeoutMs must be a positive finite number`);
     }
     if (
+      entry.activationBudget !== undefined &&
+      typeof entry.activationBudget !== 'boolean'
+    ) {
+      errors.push(`${label}: activationBudget must be a boolean`);
+    }
+    if (
       entry.params !== undefined &&
       (!entry.params ||
         typeof entry.params !== 'object' ||
@@ -1146,6 +1152,76 @@ async function focusLayerView(page, layer) {
   }, layer.view);
 }
 
+/**
+ * The manifest timeout is an activation budget, not just a polling hint. A
+ * timed-out enable cannot pass later because its feed eventually produced rows.
+ */
+export function activationFailure(enableResult, activationMs, budgetMs) {
+  if (!Number.isFinite(activationMs) || activationMs < 0)
+    return 'activation duration was invalid';
+  if (enableResult?.timedOut) return `activation exceeded ${budgetMs} ms`;
+  if (activationMs >= budgetMs) return `activation exceeded ${budgetMs} ms`;
+  return null;
+}
+
+/** Enforce the activation budget only for layers that explicitly opt in. */
+export function activationFailureForLayer(
+  layer,
+  enableResult,
+  activationMs,
+  budgetMs,
+) {
+  return layer?.activationBudget === true
+    ? activationFailure(enableResult, activationMs, budgetMs)
+    : null;
+}
+
+/** True when runtime params still carry every value the manifest applied. */
+export function paramsMatch(expected, actual) {
+  if (expected === undefined || expected === null) return true;
+  if (!actual || typeof actual !== 'object' || Array.isArray(actual))
+    return false;
+  return Object.entries(expected).every(([key, value]) =>
+    Object.is(actual[key], value),
+  );
+}
+
+/** Turn a params mismatch into a diagnosis without hiding the primary failure. */
+export function applyParamsCheck(outcome, layer, actual) {
+  if (paramsMatch(layer.params, actual)) return outcome;
+  const mismatch = `canary params were not applied for ${layer.id}: expected ${JSON.stringify(layer.params)}, got ${JSON.stringify(actual)}`;
+  return {
+    ...outcome,
+    verdict: {
+      ...outcome.verdict,
+      status: 'FAIL',
+      reason:
+        outcome.verdict.status === 'FAIL'
+          ? `${outcome.verdict.reason}; ${mismatch}`
+          : mismatch,
+    },
+  };
+}
+
+/** Read the live layer's own parameters, including the applied models3d flag. */
+export async function readLayerParams(page, layerId) {
+  return page.evaluate((id) => {
+    const manager = window.__godsEyeView?.dataManager;
+    const entry = manager?.layers?.get(id);
+    try {
+      const params =
+        typeof manager?.getLayerParams === 'function'
+          ? manager.getLayerParams(id)
+          : entry?.module?.getParams?.();
+      return params && typeof params === 'object' && !Array.isArray(params)
+        ? params
+        : null;
+    } catch {
+      return null;
+    }
+  }, layerId);
+}
+
 async function enableLayer(page, layer, timeoutMs) {
   return page.evaluate(
     async ({ layerId, timeout, params }) => {
@@ -1167,7 +1243,9 @@ async function enableLayer(page, layer, timeoutMs) {
             }, timeout);
           }),
         ]);
-        return { timedOut, enabled: result !== false };
+        // The race resolves to 'timeout' rather than false, so do not report a
+        // timed-out activation as enabled.
+        return { timedOut, enabled: !timedOut && result !== false };
       } catch (error) {
         return { error: String(error?.message || error) };
       }
@@ -1328,6 +1406,26 @@ function writeReport(report) {
     console.error(C.yellow(`could not write report: ${error.message}`));
     return null;
   }
+}
+
+export function buildLayerResult(layer, run) {
+  return {
+    id: layer.id,
+    provider: layer.provider,
+    status: run.verdict.status,
+    reason: run.verdict.reason,
+    count: run.verdict.count ?? null,
+    durationMs: run.durationMs,
+    totalDurationMs: run.totalDurationMs,
+    activationMs: run.activationMs ?? 0,
+    budgetMs: run.budgetMs ?? (Number(layer.timeoutMs) || LAYER_TIMEOUT_MS),
+    models3d: run.models3d ?? null,
+    attempts: run.attempts,
+    maxAttempts: run.maxAttempts,
+    stats: run.snapshot?.stats ?? null,
+    evidence: run.verdict.evidence ?? [],
+    teardown: run.teardown,
+  };
 }
 
 function printLayerResult(result) {
@@ -1565,19 +1663,23 @@ async function main() {
     const results = [];
     for (const layer of selected) {
       if (!runtimeIds.includes(layer.id)) {
-        const result = {
-          id: layer.id,
-          provider: layer.provider,
-          status: 'MISSING',
-          reason: 'layer is not registered at runtime',
-          count: null,
+        const result = buildLayerResult(layer, {
+          verdict: {
+            status: 'MISSING',
+            reason: 'layer is not registered at runtime',
+            count: null,
+          },
           durationMs: 0,
           totalDurationMs: 0,
+          activationMs: 0,
+          budgetMs: Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
+          models3d: null,
           attempts: 0,
-          stats: null,
+          maxAttempts: 0,
+          snapshot: null,
           evidence: [],
           teardown: { ok: true, skipped: 'layer is not registered' },
-        };
+        });
         results.push(result);
         printLayerResult(result);
         continue;
@@ -1588,37 +1690,66 @@ async function main() {
         runAttempt: async () => {
           const evidenceStart = apiFailures.length;
           await focusLayerView(page, layer);
+          const budgetMs = Number(layer.timeoutMs) || LAYER_TIMEOUT_MS;
           let enableResult;
+          let activationMs = 0;
           try {
-            enableResult = await enableLayer(
-              page,
-              layer,
-              Number(layer.timeoutMs) || LAYER_TIMEOUT_MS,
-            );
+            const started = Date.now();
+            enableResult = await enableLayer(page, layer, budgetMs);
+            activationMs = Date.now() - started;
           } catch (error) {
             enableResult = { error: String(error?.message || error) };
           }
 
+          const activationError = activationFailureForLayer(
+            layer,
+            enableResult,
+            activationMs,
+            budgetMs,
+          );
           let outcome;
-          try {
-            outcome = await waitForOutcome(
-              page,
-              layer,
-              overpass.configured,
-              apiFailures,
-              evidenceStart,
-              enableResult,
-            );
-          } catch (error) {
+          if (activationError) {
             outcome = {
               snapshot: null,
               verdict: {
                 status: 'FAIL',
-                reason: `polling threw: ${String(error?.message || error)}`,
+                reason: activationError,
                 count: null,
               },
             };
+          } else {
+            try {
+              outcome = await waitForOutcome(
+                page,
+                layer,
+                overpass.configured,
+                apiFailures,
+                evidenceStart,
+                enableResult,
+              );
+            } catch (error) {
+              outcome = {
+                snapshot: null,
+                verdict: {
+                  status: 'FAIL',
+                  reason: `polling threw: ${String(error?.message || error)}`,
+                  count: null,
+                },
+              };
+            }
           }
+
+          // setLayerParams returning true only reports intent. Read the value
+          // the running layer actually exposes so a layer that ignored the
+          // manifest params cannot be reported as a PASS.
+          let runtimeParams = null;
+          if (layer.params) {
+            runtimeParams = await readLayerParams(page, layer.id).catch(
+              () => null,
+            );
+            outcome = applyParamsCheck(outcome, layer, runtimeParams);
+          }
+
           const teardown = await disableLayer(page, layer.id).catch(
             (error) => ({
               ok: false,
@@ -1629,24 +1760,14 @@ async function main() {
             snapshot: outcome.snapshot,
             verdict: outcome.verdict,
             durationMs: outcome.durationMs ?? 0,
+            activationMs,
+            budgetMs,
+            models3d: runtimeParams?.models3d ?? null,
             teardown,
           };
         },
       });
-      const result = {
-        id: layer.id,
-        provider: layer.provider,
-        status: run.verdict.status,
-        reason: run.verdict.reason,
-        count: run.verdict.count ?? null,
-        durationMs: run.durationMs,
-        totalDurationMs: run.totalDurationMs,
-        attempts: run.attempts,
-        maxAttempts: run.maxAttempts,
-        stats: run.snapshot?.stats ?? null,
-        evidence: run.verdict.evidence ?? [],
-        teardown: run.teardown,
-      };
+      const result = buildLayerResult(layer, run);
       results.push(result);
       if (run.attempts > 1) {
         console.log(

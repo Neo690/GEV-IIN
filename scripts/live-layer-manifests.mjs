@@ -212,6 +212,9 @@ export const KEYLESS_LAYERS = [
     // margin for a transient slow upstream, so give this layer alone a larger
     // budget while keeping a persistent failure inside the canary's run time.
     timeoutMs: 60_000,
+    // Enforce timeoutMs as a hard activation budget. This is opt-in so the
+    // canary's other layers keep their existing timeout/retry behaviour.
+    activationBudget: true,
     // This gate proves the live feed, not headless rendering. The default 3D
     // fleet makes SwiftShader spend tens of seconds loading models and stalls
     // the layer's disable path, which is unrelated to upstream health. 3D
