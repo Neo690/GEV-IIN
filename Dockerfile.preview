@@ -23,9 +23,12 @@ RUN npm run build
 # without it the route answers 503 on a hosted instance, because the 63 MB
 # archive it comes from is git-ignored on purpose. Building it here is what
 # makes the layer work from a phone, which never downloads the archive itself.
-# A failed download fails the build rather than shipping a server that claims
-# the layer but has no data to draw: the platform keeps the previous image up.
-RUN npm run towers:build
+# A failed download must not block every other route: /api/cell-towers already
+# answers 503 when the extract is absent. Render's builder cannot reach the
+# ANFR archive host, and losing that one optional layer is better than keeping
+# conflicts, insider and the rest of the server on an old image.
+RUN npm run towers:build || \
+    echo "ANFR extract unavailable; /api/cell-towers will answer 503"
 # Plate-reader weights (YOLOv9 detector + CCT OCR, ~11 MB). Fetched with the
 # digests pinned in server/alpr/models.js, so the image carries exactly the
 # bytes the route accepts; a mismatch fails the build rather than shipping a

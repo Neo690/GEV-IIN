@@ -38,6 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      # The deploy must name a commit on main. A workflow_dispatch can run
+      # from another branch, so check main out explicitly.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
       # Server-only provider keys live in the Render service's Environment tab,
       # not in this repository or in the browser. Each one is kept in sync from
       # a repository secret of the same name: the proxies add them upstream, so
@@ -144,6 +151,34 @@ jobs:
             echo "::warning::No repository secret for$missing — those keep whatever the Render dashboard has."
           fi
 
+      - name: Read the Render service
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          curl -sS --fail-with-body \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
+            | jq '{name, type, repo, branch, autoDeploy, suspended, serviceDetails}'
+
+      - name: Point the service at main
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o "$RUNNER_TEMP/service-patch.json" -w '%{http_code}' -X PATCH \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"repo":"https://github.com/Neo690/GEV-IIN","branch":"main"}' \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}")
+          echo "Render service PATCH -> $code"
+          cat "$RUNNER_TEMP/service-patch.json" || true
+          echo
+          [ "$code" = "200" ] || {
+            echo "::error::Render refused the service update with HTTP $code"
+            exit 1
+          }
+
       - name: Trigger the deploy
         id: trigger
         env:
@@ -154,19 +189,27 @@ jobs:
             echo "::error::RENDER_API_KEY is not set; add it under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          body=$(curl -sS --fail-with-body -X POST \
+          target_sha=$(git rev-parse HEAD)
+          code=$(curl -sS -o "$RUNNER_TEMP/deploy.json" -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $RENDER_API_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}' \
+            -d "$(jq -cn --arg sha "$target_sha" '{clearCache:"do_not_clear",commitId:$sha}')" \
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys")
-          printf '%s\n' "$body"
+          echo "Render deploy POST -> $code"
+          cat "$RUNNER_TEMP/deploy.json" || true
+          echo
+          [ "$code" = "201" ] || [ "$code" = "202" ] || {
+            echo "::error::Render refused the deploy with HTTP $code"
+            exit 1
+          }
+          body=$(cat "$RUNNER_TEMP/deploy.json")
           deploy_id=$(printf '%s' "$body" | jq -r '.id // ""')
           case "$deploy_id" in
             dep-*) ;;
             *) echo "::error::Render did not accept the deploy"; exit 1 ;;
           esac
           echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
-          echo "queued $deploy_id for ${GITHUB_SHA}"
+          echo "queued $deploy_id for $target_sha"
 
       - name: Wait until it is live
         env:
@@ -192,6 +235,27 @@ jobs:
             fi
             sleep 10
           done
+
+      - name: Show the failed build logs
+        if: failure()
+        continue-on-error: true
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          start=$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+          end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          curl -sS -G "https://api.render.com/v1/logs" \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            --data-urlencode "ownerId=tea-dbe6ok3ncjis73d701r0" \
+            --data-urlencode "resource=srv-dbe6r4rncjis73d78o90" \
+            --data-urlencode "type=build" \
+            --data-urlencode "startTime=$start" \
+            --data-urlencode "endTime=$end" \
+            --data-urlencode "limit=100" \
+            -o "$RUNNER_TEMP/build-logs.json"
+          jq -r '.logs[]? | "\(.timestamp) \(.message)"' "$RUNNER_TEMP/build-logs.json" \
+            || cat "$RUNNER_TEMP/build-logs.json"
 
       - name: Check the origin answers
         run: |
