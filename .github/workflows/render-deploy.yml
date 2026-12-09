@@ -236,6 +236,27 @@ jobs:
             sleep 10
           done
 
+      - name: Show the failed build logs
+        if: failure()
+        continue-on-error: true
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          start=$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+          end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          curl -sS -G "https://api.render.com/v1/logs" \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            --data-urlencode "ownerId=tea-dbe6ok3ncjis73d701r0" \
+            --data-urlencode "resource=srv-dbe6r4rncjis73d78o90" \
+            --data-urlencode "type=build" \
+            --data-urlencode "startTime=$start" \
+            --data-urlencode "endTime=$end" \
+            --data-urlencode "limit=100" \
+            -o "$RUNNER_TEMP/build-logs.json"
+          jq -r '.logs[]? | "\(.timestamp) \(.message)"' "$RUNNER_TEMP/build-logs.json" \
+            || cat "$RUNNER_TEMP/build-logs.json"
+
       - name: Check the origin answers
         run: |
           set -euo pipefail
