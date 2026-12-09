@@ -46,12 +46,11 @@
     left: auto;
     transform: none;
     gap: 6px;
-    /* Seven buttons of 34px plus their gaps measure 274px; two more used to
-       push the row past the left edge, where it sat on the brand mark. The
-       two that belong to a desk - copying a share link and checking for
-       updates - stay on desktop only, and the row is capped so it can never
-       reach the logo even if another action is added. */
-    max-width: calc(100vw - 96px);
+    /* Six phone buttons of 34px plus their gaps measure 234px. The two that
+       belong to a desk - copying a share link and checking for updates - stay
+       on desktop only. The cap leaves the brand clear and still fits the row
+       at 320px, so the north button is never pushed into a second row. */
+    max-width: calc(100vw - 80px);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -78,16 +77,14 @@
     font-size: 17px;
   }
 
-  /* Le bouton « cap au nord » quitte la barre d'actions. Il appartient aux
-     readouts du bas — il réaligne la vue, il ne commande pas l'en-tête — et la
-     barre du haut perd un emplacement de 34px, ce qui l'empêche de passer sous
-     le logo. Il se pose un interstice au-dessus du sélecteur de fournisseur
-     vocal, dont la hauteur suit le même 2vh que la bande de crédits. */
+  /* The north button stays in the action row with the camera and layer
+     controls. It used to be pinned above the voice selector at the lower
+     left, where it read as a separate map control and was easy to miss. */
   #top-center-actions #north-up-view {
-    position: fixed;
-    left: 10px;
-    bottom: calc(8px + 54px + 4px + min(28px, 2vh + 12px) + 6px);
-    z-index: 11;
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
   }
 
   #style-indicator {
@@ -1121,6 +1118,8 @@
      the window it is listing. */
   #top-center-actions.panel-tabs-open {
     z-index: 260;
+    /* The row clips its horizontal scroll; the open list hangs below it. */
+    overflow: visible;
   }
 
   /* Three bars, no webfont: see mobilePanelTabs.js for why. */
@@ -1151,9 +1150,15 @@
   }
 
   .gev-panel-tabs-menu {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 0;
+    /* Anchor the 240px list to the viewport, not the tab. The action row
+       shrinks and shifts left when controls hide; centering on the tab put
+       the list 29px off the left edge at 320px. A fixed right edge keeps
+       both edges inside every phone width. */
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 52px);
+    right: 12px;
+    left: auto;
+    transform: none;
     z-index: 133;
     box-sizing: border-box;
     display: grid;

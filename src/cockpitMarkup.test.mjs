@@ -1354,6 +1354,16 @@ test('voice Cockpit entry refuses when the entry gate is shut', () => {
   assert.match(branch, /Contacts is still starting up/);
 });
 
+test('phone action row keeps the north control with the other controls', () => {
+  const northRule = css.match(
+    /#top-center-actions #north-up-view\s*\{([^}]*)\}/,
+  )?.[1];
+  assert.ok(northRule, 'the phone north rule is missing');
+  assert.match(northRule, /position:\s*relative;/);
+  assert.doesNotMatch(northRule, /position:\s*fixed;/);
+  assert.doesNotMatch(northRule, /bottom:\s*calc\(/);
+});
+
 test('cockpit state cannot report entryAllowed while already active', () => {
   // Cockpit takes the entity off viewer.trackedEntity on entry and NEXT puts
   // one back, so this flipped true/false between calls while active stayed
