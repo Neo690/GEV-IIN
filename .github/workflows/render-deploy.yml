@@ -154,6 +154,24 @@ jobs:
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
             | jq '{name, type, repo, branch, autoDeploy, suspended, serviceDetails}'
 
+      - name: Point the service at main
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o "$RUNNER_TEMP/service-patch.json" -w '%{http_code}' -X PATCH \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"repo":"https://github.com/Neo690/GEV-IIN","branch":"main"}' \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}")
+          echo "Render service PATCH -> $code"
+          cat "$RUNNER_TEMP/service-patch.json" || true
+          echo
+          [ "$code" = "200" ] || {
+            echo "::error::Render refused the service update with HTTP $code"
+            exit 1
+          }
+
       - name: Trigger the deploy
         id: trigger
         env:
@@ -164,10 +182,11 @@ jobs:
             echo "::error::RENDER_API_KEY is not set; add it under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
+          target_sha=$(git rev-parse origin/main)
           code=$(curl -sS -o "$RUNNER_TEMP/deploy.json" -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $RENDER_API_KEY" \
             -H "Content-Type: application/json" \
-            -d "$(jq -cn --arg sha "$GITHUB_SHA" '{clearCache:"do_not_clear",commitId:$sha}')" \
+            -d "$(jq -cn --arg sha "$target_sha" '{clearCache:"do_not_clear",commitId:$sha}')" \
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys")
           echo "Render deploy POST -> $code"
           cat "$RUNNER_TEMP/deploy.json" || true
@@ -183,7 +202,7 @@ jobs:
             *) echo "::error::Render did not accept the deploy"; exit 1 ;;
           esac
           echo "deploy_id=$deploy_id" >> "$GITHUB_OUTPUT"
-          echo "queued $deploy_id for ${GITHUB_SHA}"
+          echo "queued $deploy_id for $target_sha"
 
       - name: Wait until it is live
         env:
