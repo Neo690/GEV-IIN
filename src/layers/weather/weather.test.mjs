@@ -2565,10 +2565,33 @@ test('global radar coverage status follows the active bounds over land and ocean
   layer.destroy();
 });
 
-test('regional satellite clouds tolerate their normal multi-hour latency', async () => {
+test('regional satellite clouds go stale after their 30-minute gap', async () => {
   const now = Date.now();
   const latest = new Date(now - 50 * 60_000).toISOString();
   const older = new Date(now - 70 * 60_000).toISOString();
+  const h = layerHarness({
+    id: 'weather-satellite',
+    feed: {
+      getSnapshot: async () => ({
+        ...snapshot,
+        product: 'clouds-regional',
+        times: [older, latest],
+        latest,
+      }),
+    },
+  });
+  const update = h.layer.update();
+  await flush();
+  h.stages[0].finish();
+  await update;
+  assert.equal(h.layer.getStats().stale, true);
+  h.layer.destroy();
+});
+
+test('regional satellite clouds stay fresh inside their 30-minute gap', async () => {
+  const now = Date.now();
+  const latest = new Date(now - 25 * 60_000).toISOString();
+  const older = new Date(now - 45 * 60_000).toISOString();
   const h = layerHarness({
     id: 'weather-satellite',
     feed: {

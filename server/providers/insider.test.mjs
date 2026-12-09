@@ -29,14 +29,14 @@ test('insider url clamps the count EDGAR accepts', () => {
   );
   assert.equal(
     new URL(buildInsiderUrl({ count: 10_000 })).searchParams.get('count'),
-    '400',
+    '100',
   );
 });
 
 test('route and defaults stay stable', () => {
   assert.equal(INSIDER_ROUTE, '/api/insider');
-  assert.match(DEFAULT_EDGAR_USER_AGENT, /gods-eye-view/);
-  assert.match(DEFAULT_EDGAR_USER_AGENT, /SEC_EDGAR_USER_AGENT/);
+  assert.match(DEFAULT_EDGAR_USER_AGENT, /GEV-IIN/);
+  assert.match(DEFAULT_EDGAR_USER_AGENT, /github\.com\/Neo690\/GEV-IIN/);
   assert.deepEqual(insiderFailure('upstream', { generatedAt: 1 }), {
     ok: false,
     rows: [],
