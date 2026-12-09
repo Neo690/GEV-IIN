@@ -12,7 +12,9 @@ import { GUIDANCE_STATUSES } from '../loadingFeedback.js';
 export function isLayerLoading(stats = {}) {
   const loading = stats?.loading;
   if (loading === true) return true;
-  return Boolean(loading && typeof loading === 'object' && loading.active === true);
+  return Boolean(
+    loading && typeof loading === 'object' && loading.active === true,
+  );
 }
 
 /**

@@ -597,9 +597,8 @@ test('a passive boot restore repaints the settled toggle row (netmon scenario)',
 });
 
 test('CCTV geometry progress is loading only while its drain is active', async () => {
-  const { LayerPanel, layerFeedState, isLayerLoading } = await import(
-    './layerPanel.js'
-  );
+  const { LayerPanel, layerFeedState, isLayerLoading } =
+    await import('./layerPanel.js');
   assert.equal(
     isLayerLoading({ loading: { active: false, loaded: 48, total: 48 } }),
     false,
