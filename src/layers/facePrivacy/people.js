@@ -1,4 +1,4 @@
-import { t, tn } from '../../i18n/index.js';
+import { msg, t, tn } from '../../i18n/index.js';
 
 /**
  * Headcount for one CCTV frame.
@@ -20,8 +20,9 @@ import { t, tn } from '../../i18n/index.js';
 export const PEOPLE_BASIS = 'scrfd-faces';
 
 /** The honest sentence a surface shows next to a count. */
-export const PEOPLE_LIMIT_NOTE =
-  'Counted from the faces the detector sees: a person facing away or hidden is not counted.';
+export const PEOPLE_LIMIT_NOTE = msg(
+  'Counted from the faces the detector sees: a person facing away or hidden is not counted.',
+);
 
 /**
  * Number of people visible in one analysis answer.
