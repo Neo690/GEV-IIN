@@ -189,52 +189,6 @@ export function capStationsPerNetwork(rows, limit = MAX_STATIONS_PER_NETWORK) {
   return kept;
 }
 
-/**
- * Choose at most `limit` rows by taking turns across networks. This keeps the
- * shared budget from going entirely to the networks that merely come first.
- * Networks take turns in the order they first appear; if `limit` is smaller
- * than the number of networks, only the first networks in that order fit. The
- * result keeps the incoming order for a stable API response.
- *
- * The per-network caps still apply before this helper. This only decides how
- * the shared snapshot budget is spent once those caps have been reached.
- * @param {Array<object>} rows Normalized station rows.
- * @param {number} [limit] Shared snapshot budget.
- * @returns {Array<object>}
- */
-export function selectStationsWithinBudget(rows, limit = MAX_STATIONS) {
-  if (!Array.isArray(rows)) return [];
-  const cap = Number.isFinite(limit)
-    ? Math.max(0, Math.floor(limit))
-    : MAX_STATIONS;
-  const candidates = rows.filter(Boolean);
-  if (cap >= candidates.length) return candidates.slice();
-  if (cap === 0) return [];
-
-  /** @type {Map<string, Array<object>>} Network → its rows, in input order. */
-  const networks = new Map();
-  for (const row of candidates) {
-    const network = typeof row.network === 'string' ? row.network : '';
-    const group = networks.get(network);
-    if (group) group.push(row);
-    else networks.set(network, [row]);
-  }
-
-  const groups = [...networks.values()];
-  const picked = new Set();
-  for (let index = 0; picked.size < cap; index += 1) {
-    let progressed = false;
-    for (const group of groups) {
-      if (index >= group.length) continue;
-      picked.add(group[index]);
-      progressed = true;
-      if (picked.size >= cap) break;
-    }
-    if (!progressed) break;
-  }
-  return candidates.filter((row) => picked.has(row));
-}
-
 const isFiniteNumber = (value) => Number.isFinite(value);
 
 /**
