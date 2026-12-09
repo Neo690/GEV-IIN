@@ -22,12 +22,18 @@ import { normalizeFirePerimeterSnapshot } from '../layers/perimeters/records.js'
 import { msg } from '../i18n/marker.js';
 import {
   MAX_STATIONS as RADIATION_MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK as RADIATION_MAX_STATIONS_PER_NETWORK,
   SAFECAST_MAX_AGE_MS,
+  WOSTRAHLUNG_FEEDS,
+  capStationsPerNetwork,
+  dedupeStations,
   normalizeBfsSnapshot,
   normalizeCanadaSnapshot,
   normalizeRadmonSnapshot,
   normalizeSafecastSnapshot,
   normalizeSpaceReadings,
+  normalizeWostrahlungSnapshot,
+  selectStationsWithinBudget,
 } from '../layers/radiation/records.js';
 import {
   geomagneticLevel,
@@ -36,6 +42,12 @@ import {
   normalizeKpReading,
   normalizeKpSeries,
 } from '../layers/spaceWeather/records.js';
+import {
+  GDELT_WINDOW_FILES,
+  collectGdeltSnapshot,
+} from '../layers/gdelt/feed.js';
+import { MAX_GDELT_EVENTS } from '../layers/gdelt/records.js';
+import { unzipSingleEntry } from '../layers/gdelt/zip.js';
 import {
   normalizeRadioBrowserStation,
   publicRadioStation,
@@ -974,7 +986,8 @@ const KP_URL = 'https://services.swpc.noaa.gov/json/planetary_k_index_1m.json';
 
 /**
  * `/api/radiation` — ambient dose-rate networks (BfS, Health Canada, Safecast,
- * radmon.org) plus NOAA SWPC space weather readings, normalized for the layer.
+ * radmon.org, Wostrahlung) plus NOAA SWPC space weather readings, normalized
+ * for the layer.
  *
  * uRADMonitor answers only the units of one account, through two account
  * headers. The shell's relay cannot attach them, but the service allows this
@@ -1012,24 +1025,28 @@ export async function radiationResponse({
     {
       id: 'bfs',
       url: BFS_URL,
-      decode: normalizeBfsSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeBfsSnapshot(payload, options),
     },
     {
       id: 'canada',
       url: CANADA_URL,
-      decode: normalizeCanadaSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeCanadaSnapshot(payload, options),
     },
     {
       id: 'safecast',
       url: `${SAFECAST_URL}?per_page=${SAFECAST_LIMIT}&since=${encodeURIComponent(
         new Date(clock - SAFECAST_MAX_AGE_MS).toISOString(),
       )}`,
-      decode: (payload) => normalizeSafecastSnapshot(payload, { now: clock }),
+      decode: (payload, _now, options) =>
+        normalizeSafecastSnapshot(payload, { now: clock, ...options }),
     },
     {
       id: 'radmon',
       url: RADMON_URL,
-      decode: normalizeRadmonSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeRadmonSnapshot(payload, options),
     },
   ];
 
@@ -1043,16 +1060,75 @@ export async function radiationResponse({
         'X-User-id': String(uradmonitorId),
         'X-User-hash': String(uradmonitorHash),
       },
-      decode: (payload) =>
-        normalizeUradmonitorSnapshot(payload, { now: clock }),
+      decode: (payload, _now, options) =>
+        normalizeUradmonitorSnapshot(payload, { now: clock, ...options }),
     });
+
+  // The aggregator goes last: a station it relays from a primary network is
+  // then dropped in favour of the operator's own reading.
+  networks.push({
+    id: 'wostrahlung',
+    feeds: WOSTRAHLUNG_FEEDS,
+    decode: normalizeWostrahlungSnapshot,
+  });
 
   const results = await Promise.allSettled(
     networks.map(async (net) => {
+      if (net.feeds) {
+        // One region's outage must not take its sibling down.
+        const feeds = await Promise.allSettled(
+          net.feeds.map(async (feed) => {
+            const payload = await readJson(feed.url, net.headers);
+            let truncated = false;
+            const rows = net.decode(payload, clock, {
+              maxStations: RADIATION_MAX_STATIONS_PER_NETWORK,
+              onTruncated: () => {
+                truncated = true;
+              },
+            });
+            if (!rows) throw new Error('invalid_snapshot');
+            return {
+              rows: rows.slice(0, feed.limit),
+              truncated: truncated || rows.length > feed.limit,
+            };
+          }),
+        );
+        const answered = feeds.filter((feed) => feed.status === 'fulfilled');
+        if (!answered.length) throw new Error('upstream_unavailable');
+        const combined = answered.flatMap((feed) => feed.value.rows);
+        const rows = capStationsPerNetwork(
+          combined,
+          RADIATION_MAX_STATIONS_PER_NETWORK,
+        );
+        return {
+          id: net.id,
+          rows,
+          partial: answered.length < feeds.length,
+          truncated:
+            answered.some((feed) => feed.value.truncated) ||
+            combined.length > rows.length,
+        };
+      }
       const payload = await readJson(net.url, net.headers);
-      const rows = net.decode(payload, clock);
-      if (!rows) throw new Error('invalid_snapshot');
-      return { id: net.id, rows };
+      let truncated = false;
+      const decoded = net.decode(payload, clock, {
+        maxStations: RADIATION_MAX_STATIONS_PER_NETWORK,
+        onTruncated: () => {
+          truncated = true;
+        },
+      });
+      if (!decoded) throw new Error('invalid_snapshot');
+      // Spend the network's share here, not after the merge: a single upstream
+      // must not consume the whole snapshot budget before the others are seen.
+      const rows = capStationsPerNetwork(
+        decoded,
+        RADIATION_MAX_STATIONS_PER_NETWORK,
+      );
+      return {
+        id: net.id,
+        rows,
+        truncated: truncated || decoded.length > rows.length,
+      };
     }),
   );
 
@@ -1065,20 +1141,33 @@ export async function radiationResponse({
     kp: kp.status === 'fulfilled' ? kp.value : undefined,
   });
 
-  const stations = [];
+  const merged = dedupeStations(
+    results.flatMap((result) =>
+      result.status === 'fulfilled' ? result.value.rows : [],
+    ),
+  );
+  const before = new Map();
+  for (const station of merged)
+    before.set(station.network, (before.get(station.network) || 0) + 1);
+  // Each network was capped while acquired. The shared budget now takes
+  // turns across networks, so the first networks cannot spend it all.
+  const stations = selectStationsWithinBudget(merged, RADIATION_MAX_STATIONS);
+  const counts = new Map();
+  for (const station of stations)
+    counts.set(station.network, (counts.get(station.network) || 0) + 1);
   const sources = [];
 
   for (let i = 0; i < networks.length; i++) {
     const net = networks[i];
     const res = results[i];
     if (res.status === 'fulfilled') {
-      const rows = res.value.rows;
-      const room = Math.max(0, RADIATION_MAX_STATIONS - stations.length);
-      if (room > 0) stations.push(...rows.slice(0, room));
+      const cut = (before.get(net.id) || 0) > (counts.get(net.id) || 0);
       sources.push({
         id: net.id,
         ok: true,
-        count: rows.length,
+        count: counts.get(net.id) || 0,
+        ...(res.value.partial ? { partial: true } : {}),
+        ...(res.value.truncated || cut ? { truncated: true } : {}),
         fetchedAt: clock,
       });
     } else {
@@ -1095,7 +1184,7 @@ export async function radiationResponse({
     return jsonResponse(503, { error: 'radiation_unavailable' });
   }
 
-  const degraded = sources.some((s) => !s.ok);
+  const degraded = sources.some((s) => !s.ok || s.partial);
   return jsonResponse(
     200,
     {
@@ -1204,6 +1293,51 @@ export async function spaceWeatherResponse({
 }
 
 /**
+ * `/api/gdelt` — the GDELT 2.0 events snapshot, built in the page from the
+ * same archive reads the server route makes. GDELT sends CORS headers, so the
+ * shell can read the archives directly; only the ZIP inflation differs.
+ *
+ * @param {object} [options]
+ * @param {typeof fetch} [options.fetchImpl]
+ * @param {() => number} [options.now]
+ * @param {number} [options.windowFiles]
+ * @param {number} [options.maxEvents]
+ * @returns {Promise<Response>}
+ */
+export async function gdeltResponse({
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  now = () => Date.now(),
+  windowFiles = GDELT_WINDOW_FILES,
+  maxEvents = MAX_GDELT_EVENTS,
+} = {}) {
+  const timeout = globalThis.AbortSignal?.timeout;
+  const signal = typeof timeout === 'function' ? timeout(20_000) : undefined;
+  try {
+    const snapshot = await collectGdeltSnapshot({
+      fetchImpl,
+      unzip: unzipSingleEntry,
+      now,
+      windowFiles,
+      maxEvents,
+      signal,
+    });
+    return jsonResponse(200, {
+      ok: true,
+      provider: 'gdelt',
+      error: null,
+      ...snapshot,
+    });
+  } catch (error) {
+    return jsonResponse(503, {
+      ok: false,
+      provider: null,
+      error: error?.code === 'unparseable' ? 'unparseable' : 'upstream',
+      generatedAt: now(),
+    });
+  }
+}
+
+/**
  * The Provider Settings status this build renders: the same registry the
  * desktop server serves, marked against the app's own store so that a key the
  * user saved here gets the same REMOVE control the desktop panel offers for a
@@ -1248,6 +1382,8 @@ const ROUTES = {
     terrainHeightsResponse({ search, upstream: context.upstream }),
   '/api/radiation': (search, context) =>
     radiationResponse({ upstream: context.upstream }),
+  '/api/gdelt': (search, context) =>
+    gdeltResponse({ fetchImpl: context.fetch }),
   '/api/space-weather': (search, context) =>
     spaceWeatherResponse({ upstream: context.upstream }),
   // `/api/vessels` is deliberately absent: only the shell can reach a relais
@@ -1274,6 +1410,7 @@ export function installInAppApi({
   if (!inShell(location) || typeof fetchImpl !== 'function') return false;
   if (fetchImpl.__gevInAppApi) return false;
   const context = {
+    fetch: fetchImpl,
     upstream: upstream || ((input) => fetchImpl(input, { cache: 'no-store' })),
   };
   const shim = async (input, init) => {

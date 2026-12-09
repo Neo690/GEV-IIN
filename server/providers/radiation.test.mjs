@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { radiationProxy } from './radiation.js';
-import { MAX_STATIONS } from '../../src/layers/radiation/records.js';
+import {
+  MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK,
+} from '../../src/layers/radiation/records.js';
 
 const BFS = (count = 2) => ({
   type: 'FeatureCollection',
@@ -34,6 +37,23 @@ const CANADA = {
   ],
 };
 
+const CANADA_MANY = (count) => ({
+  type: 'FeatureCollection',
+  features: Array.from({ length: count }, (_, index) => ({
+    type: 'Feature',
+    geometry: {
+      type: 'Point',
+      coordinates: [-79 - index / 10_000, 43 + index / 10_000],
+    },
+    properties: {
+      OBJECTID: 6000 + index,
+      location_name: `Canada station ${index}`,
+      latest_value_nSvHr: 29,
+      time: 1792872900000,
+    },
+  })),
+});
+
 const SAFECAST = [
   {
     id: 7,
@@ -44,6 +64,51 @@ const SAFECAST = [
     captured_at: '2026-10-24T20:00:00Z',
   },
 ];
+
+/** wostrahlung.de EU feed: national networks, already in µSv/h. */
+const WOSTRAHLUNG_EU = {
+  unit: 'µSv/h',
+  updated: '2026-10-24T20:50:00Z',
+  stations: [
+    {
+      id: 'FI-1',
+      name: 'Helsinki Töölö',
+      cc: 'FI',
+      src: 'fi',
+      lat: 60.1721,
+      lon: 24.9322,
+      v: 0.108,
+      ts: '2026-10-24T20:20:00Z',
+    },
+    {
+      id: 'BE-1',
+      name: 'Tihange',
+      cc: 'BE',
+      src: 'be',
+      lat: 50.53,
+      lon: 5.27,
+      v: 0.34,
+      ts: '2026-10-24T20:20:00Z',
+    },
+  ],
+};
+
+/** The US feed carries no per-row `src`; its country code names EPA RadNet. */
+const WOSTRAHLUNG_US = {
+  unit: 'µSv/h',
+  updated: '2026-10-24T20:50:00Z',
+  stations: [
+    {
+      id: 'US-AK-ANCHORAGE',
+      name: 'Anchorage, AK',
+      cc: 'US',
+      lat: 61.2163,
+      lon: -149.8949,
+      v: 0.033,
+      ts: '2026-10-24T20:33:00Z',
+    },
+  ],
+};
 
 /** radmon.org's combined list: parallel columns, one entry per station. */
 const RADMON = [
@@ -90,7 +155,7 @@ const json = (value, status = 200) =>
     headers: { 'content-type': 'application/json' },
   });
 
-/** Route the six upstreams by URL; unmatched hosts fail loudly. */
+/** Route the network and space feeds by URL; unmatched hosts fail loudly. */
 function routing(overrides = {}) {
   const calls = [];
   const sent = [];
@@ -100,9 +165,18 @@ function routing(overrides = {}) {
     const href = String(url);
     if (href.includes('imis.bfs.de'))
       return overrides.bfs ? overrides.bfs() : json(BFS());
-    if (href.includes('maps-cartes.services.geo.ca')) return json(CANADA);
+    if (href.includes('maps-cartes.services.geo.ca'))
+      return overrides.canada ? overrides.canada() : json(CANADA);
     if (href.includes('api.safecast.org'))
       return overrides.safecast ? overrides.safecast() : json(SAFECAST);
+    if (href.includes('wostrahlung.de/api/eu'))
+      return overrides.wostrahlungEu
+        ? overrides.wostrahlungEu()
+        : json(WOSTRAHLUNG_EU);
+    if (href.includes('wostrahlung.de/api/us'))
+      return overrides.wostrahlungUs
+        ? overrides.wostrahlungUs()
+        : json(WOSTRAHLUNG_US);
     if (href.includes('radmon.org'))
       return overrides.radmon ? overrides.radmon() : json(RADMON);
     if (href.includes('data.uradmonitor.com'))
@@ -174,8 +248,8 @@ test('one snapshot carries every keyless network and the space readings', async 
   assert.equal(answer.status, 200);
   assert.equal(
     answer.body.stations.length,
-    6,
-    '2 BfS + 1 Canada + 1 Safecast + 2 radmon',
+    9,
+    '2 BfS + 1 Canada + 1 Safecast + 2 radmon + 2 EU + 1 US',
   );
   const byNetwork = (id) =>
     answer.body.stations.filter((row) => row.network === id);
@@ -184,6 +258,9 @@ test('one snapshot carries every keyless network and the space readings', async 
   assert.equal(byNetwork('safecast')[0].usvh, 1);
   assert.equal(byNetwork('radmon').length, 2);
   assert.equal(byNetwork('radmon')[0].usvh, 20.4 * 0.0057);
+  assert.equal(byNetwork('wostrahlung').length, 3);
+  assert.equal(byNetwork('wostrahlung')[0].origin, 'STUK');
+  assert.equal(byNetwork('wostrahlung')[2].origin, 'EPA RadNet');
   assert.deepEqual(
     answer.body.sources.map((source) => [source.id, source.ok, source.count]),
     [
@@ -191,11 +268,12 @@ test('one snapshot carries every keyless network and the space readings', async 
       ['canada', true, 1],
       ['safecast', true, 1],
       ['radmon', true, 2],
+      ['wostrahlung', true, 3],
     ],
   );
   assert.equal(answer.body.space.kp, 2);
   assert.equal(answer.body.space.band, 'calm');
-  assert.equal(calls.length, 6, 'four networks plus two space feeds');
+  assert.equal(calls.length, 8, 'six network feeds plus two space feeds');
   assert.equal(answer.headers['Cache-Control'], 'no-store');
 });
 
@@ -240,6 +318,7 @@ test('uRADMonitor joins the snapshot only when its keys are configured', async (
       ['safecast', true, 1],
       ['radmon', true, 2],
       ['uradmonitor', true, 1],
+      ['wostrahlung', true, 3],
     ],
   );
 });
@@ -255,7 +334,7 @@ test('a failing network degrades the answer instead of emptying the layer', asyn
   const answer = await call(p);
 
   assert.equal(answer.status, 200);
-  assert.equal(answer.body.stations.length, 4, 'the other networks still draw');
+  assert.equal(answer.body.stations.length, 7, 'the other networks still draw');
   const bfs = answer.body.sources.find((source) => source.id === 'bfs');
   assert.equal(bfs.ok, false);
   assert.equal(bfs.error, 'upstream_unavailable');
@@ -284,22 +363,299 @@ test('the snapshot is reused within its window and refreshed after it', async ()
   );
 });
 
-test('the route answers GET at its own path only', async () => {
-  const { fetchImpl } = routing();
-  const p = plugin({ fetchImpl });
-  assert.equal((await call(p, { method: 'POST' })).status, 405);
-  assert.equal((await call(p, { url: '/other' })).status, 404);
-});
-
-test('one snapshot never exceeds the station budget', async () => {
+test('one Wostrahlung feed failing keeps the other and marks the network partial', async () => {
   const { fetchImpl } = routing({
-    bfs: () => json(BFS(MAX_STATIONS + 50)),
+    wostrahlungUs: () => json({ message: 'upstream down' }, 502),
   });
   const p = plugin({
     fetchImpl,
     now: () => Date.parse('2026-10-24T21:00:00Z'),
   });
   const answer = await call(p);
+
   assert.equal(answer.status, 200);
-  assert.ok(answer.body.stations.length <= MAX_STATIONS);
+  const rows = answer.body.stations.filter(
+    (row) => row.network === 'wostrahlung',
+  );
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['FI-1', 'BE-1'],
+  );
+  const source = answer.body.sources.find(
+    (entry) => entry.id === 'wostrahlung',
+  );
+  assert.equal(source.ok, true, 'the network answered, in part');
+  assert.equal(source.partial, true);
+  assert.equal(source.count, 2);
+  assert.equal(answer.headers['X-Data-Degraded'], 'true');
+
+  // The second request is served from the cache: the availability signal must
+  // survive it, or the layer loses "Partial coverage" a minute later.
+  const cached = await call(p);
+  const cachedSource = cached.body.sources.find(
+    (entry) => entry.id === 'wostrahlung',
+  );
+  assert.equal(cachedSource.partial, true);
+  assert.equal(cached.headers['X-Data-Degraded'], 'true');
+});
+
+test('Wostrahlung reports unavailable only when both feeds fail', async () => {
+  const down = () => json({ message: 'upstream down' }, 503);
+  const { fetchImpl } = routing({
+    wostrahlungEu: down,
+    wostrahlungUs: down,
+  });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  assert.equal(answer.status, 200);
+  assert.equal(
+    answer.body.stations.length,
+    6,
+    'the native networks still draw',
+  );
+  const source = answer.body.sources.find(
+    (entry) => entry.id === 'wostrahlung',
+  );
+  assert.equal(source.ok, false);
+  assert.equal(source.error, 'upstream_unavailable');
+  assert.equal(source.count, 0);
+});
+
+test('a Wostrahlung feed cannot exceed its station quota', async () => {
+  const many = {
+    unit: 'µSv/h',
+    stations: Array.from({ length: 205 }, (_, index) => ({
+      id: `US-${index}`,
+      name: `Station ${index}`,
+      cc: 'US',
+      lat: 30 + index / 1000,
+      lon: -100,
+      v: 0.05,
+      ts: '2026-10-24T20:00:00Z',
+    })),
+  };
+  const { fetchImpl } = routing({ wostrahlungUs: () => json(many) });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  const rows = answer.body.stations.filter(
+    (row) => row.network === 'wostrahlung',
+  );
+  assert.equal(rows.length, 202, 'US capped at 200, EU intact');
+  const source = answer.body.sources.find(
+    (entry) => entry.id === 'wostrahlung',
+  );
+  assert.equal(source.count, 202);
+  assert.equal(source.truncated, true, 'the cap is observable, not silent');
+
+  const cached = await call(p);
+  assert.equal(
+    cached.body.sources.find((entry) => entry.id === 'wostrahlung').truncated,
+    true,
+    'the cap survives the snapshot cache',
+  );
+});
+
+test('the EU Wostrahlung feed cannot exceed its station quota', async () => {
+  const many = {
+    unit: 'µSv/h',
+    stations: Array.from({ length: 1401 }, (_, index) => ({
+      id: `FI-${index}`,
+      name: `Station ${index}`,
+      cc: 'FI',
+      src: 'fi',
+      lat: 60 + index / 1000,
+      lon: 24,
+      v: 0.05,
+      ts: '2026-10-24T20:00:00Z',
+    })),
+  };
+  const { fetchImpl } = routing({
+    wostrahlungEu: () => json(many),
+    wostrahlungUs: () => json({ unit: 'µSv/h', stations: [] }),
+  });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  const rows = answer.body.stations.filter(
+    (row) => row.network === 'wostrahlung',
+  );
+  assert.equal(rows.length, 1400, 'EU capped at 1400');
+  assert.equal(rows[0].origin, 'STUK');
+  const source = answer.body.sources.find(
+    (entry) => entry.id === 'wostrahlung',
+  );
+  assert.equal(source.count, 1400);
+  assert.equal(source.truncated, true, 'the EU cap is observable');
+});
+
+test('one network cannot spend the whole snapshot budget', async () => {
+  const { fetchImpl } = routing({
+    bfs: () => json(BFS(4000)),
+    safecast: () =>
+      json(
+        Array.from({ length: 1500 }, (_, index) => ({
+          id: 100000 + index,
+          value: 334,
+          unit: 'cpm',
+          latitude: 40 + index / 1000,
+          longitude: 5,
+          captured_at: '2026-10-24T20:00:00Z',
+        })),
+      ),
+  });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  const byId = (id) => answer.body.sources.find((entry) => entry.id === id);
+  assert.equal(
+    answer.body.stations.length,
+    MAX_STATIONS_PER_NETWORK + 1 + 1500 + 2 + 3,
+    'the other networks keep their rows',
+  );
+  assert.equal(byId('bfs').count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(byId('bfs').truncated, true, 'the large network is capped');
+  assert.equal(byId('canada').count, 1);
+  assert.equal(byId('safecast').count, 1500);
+  assert.equal(byId('safecast').truncated, undefined);
+  assert.equal(byId('radmon').count, 2);
+  assert.equal(byId('wostrahlung').count, 3);
+
+  const cached = await call(p);
+  assert.equal(
+    cached.body.sources.find((entry) => entry.id === 'bfs').truncated,
+    true,
+    'the per-network cap survives the snapshot cache',
+  );
+});
+
+test('a network at exactly its share is not marked truncated', async () => {
+  const { fetchImpl } = routing({
+    bfs: () => json(BFS(MAX_STATIONS_PER_NETWORK)),
+  });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+  const bfs = answer.body.sources.find((entry) => entry.id === 'bfs');
+  assert.equal(bfs.count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(
+    bfs.truncated,
+    undefined,
+    'exactly the network share leaves no row behind',
+  );
+});
+
+test('the snapshot budget still caps the merged networks', async () => {
+  const { fetchImpl } = routing({
+    bfs: () => json(BFS(4000)),
+    canada: () => json(CANADA_MANY(2000)),
+    safecast: () =>
+      json(
+        Array.from({ length: 1500 }, (_, index) => ({
+          id: 100000 + index,
+          value: 334,
+          unit: 'cpm',
+          latitude: 40 + index / 1000,
+          longitude: 5,
+          captured_at: '2026-10-24T20:00:00Z',
+        })),
+      ),
+  });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  const byId = (id) => answer.body.sources.find((entry) => entry.id === id);
+  assert.equal(answer.body.stations.length, MAX_STATIONS);
+  assert.equal(byId('bfs').count, MAX_STATIONS_PER_NETWORK);
+  assert.equal(byId('bfs').truncated, true);
+  assert.equal(byId('canada').count, 2000);
+  assert.equal(byId('canada').truncated, undefined);
+  assert.equal(
+    byId('safecast').count,
+    1000,
+    'the shared budget ran out inside Safecast',
+  );
+  assert.equal(byId('safecast').truncated, true);
+  assert.equal(byId('radmon').count, 0);
+  assert.equal(byId('radmon').truncated, true);
+  assert.equal(byId('wostrahlung').truncated, true);
+});
+
+test('a station republished by Wostrahlung is not counted twice', async () => {
+  const relayed = {
+    unit: 'µSv/h',
+    stations: [
+      // BfS already reported this site at 10.00, 50.
+      {
+        id: 'WO-BFS',
+        name: 'Ebern (relay)',
+        cc: 'DE',
+        src: 'de',
+        lat: 50.0,
+        lon: 10.0,
+        v: 0.9,
+        ts: '2026-10-24T20:20:00Z',
+      },
+      {
+        id: 'FI-1',
+        name: 'Helsinki Töölö',
+        cc: 'FI',
+        src: 'fi',
+        lat: 60.1721,
+        lon: 24.9322,
+        v: 0.108,
+        ts: '2026-10-24T20:20:00Z',
+      },
+    ],
+  };
+  const { fetchImpl } = routing({ wostrahlungEu: () => json(relayed) });
+  const p = plugin({
+    fetchImpl,
+    now: () => Date.parse('2026-10-24T21:00:00Z'),
+  });
+  const answer = await call(p);
+
+  const wostrahlung = answer.body.stations.filter(
+    (row) => row.network === 'wostrahlung',
+  );
+  assert.deepEqual(
+    wostrahlung.map((row) => row.id),
+    ['FI-1', 'US-AK-ANCHORAGE'],
+    'the relayed BfS row is dropped',
+  );
+  assert.equal(
+    answer.body.stations.filter((row) => row.network === 'bfs').length,
+    2,
+    'the primary reading stays',
+  );
+  assert.equal(
+    answer.body.sources.find((entry) => entry.id === 'wostrahlung').count,
+    2,
+    '1 EU + 1 US',
+  );
+});
+
+test('the route answers GET at its own path only', async () => {
+  const { fetchImpl } = routing();
+  const p = plugin({ fetchImpl });
+  assert.equal((await call(p, { method: 'POST' })).status, 405);
+  assert.equal((await call(p, { url: '/other' })).status, 404);
 });

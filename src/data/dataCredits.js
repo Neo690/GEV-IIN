@@ -40,6 +40,14 @@ export const ACLED_CREDIT = {
     'Data: ACLED (Armed Conflict Location &amp; Event Data) · ' +
     '<a href="https://acleddata.com" target="_blank" rel="noopener">acleddata.com</a>',
 };
+/** GDELT supplies cockpit fallback headlines and the GDELT 2.0 events layer. */
+export const GDELT_CREDIT = {
+  key: 'gdelt',
+  html:
+    'Cockpit regional headlines &amp; GDELT 2.0 events: ' +
+    '<a href="https://www.gdeltproject.org/about.html" target="_blank" rel="noopener">GDELT Project</a> ' +
+    '(location-matched article links and geocoded event records; publisher terms apply)',
+};
 
 const osmDisplays = new WeakMap();
 
@@ -269,13 +277,7 @@ export const DATA_CREDITS = [
       '<a href="https://policies.google.com/terms" target="_blank" rel="noopener">Google News RSS</a> ' +
       '(location-matched article links; publisher terms apply)',
   },
-  {
-    key: 'gdelt',
-    html:
-      'Cockpit regional headlines: ' +
-      '<a href="https://www.gdeltproject.org/about.html" target="_blank" rel="noopener">GDELT Project</a> ' +
-      '(location-matched article links; publisher terms apply)',
-  },
+  GDELT_CREDIT,
   {
     key: 'austin-cctv',
     html:
@@ -537,7 +539,10 @@ export const DATA_CREDITS = [
       '<a href="https://radmon.org/" target="_blank" rel="noopener">radmon.org</a> ' +
       "(volunteer Geiger stations, counts scaled by each owner's published factor) · " +
       '<a href="https://www.uradmonitor.com/" target="_blank" rel="noopener">uRADMonitor</a> ' +
-      '(CC BY 4.0; only the units of one account, omitted when its keys are unset). A reading is a station measurement, not a personal dose or an emergency warning.',
+      '(CC BY 4.0; only the units of one account, omitted when its keys are unset) · ' +
+      '<a href="https://wostrahlung.de/" target="_blank" rel="noopener">wostrahlung.de</a> ' +
+      '(Europe and the United States; relays STUK/Ilmatieteen laitos, FANC TELERAD, CSN REA, EPA Ireland, SÚJB MonRaS, PAA, SSM, SHMÚ, APA RADNET, ENSI MADUK / NAZ NADAM, Strahlenfrühwarnsystem AT (BMLUK) and EPA RadNet, and each reading names its upstream operator). ' +
+      'A reading is a station measurement, not a personal dose or an emergency warning.',
   },
   {
     key: 'radiation-space',

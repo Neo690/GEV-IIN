@@ -57,11 +57,15 @@ const FEED_ERROR_PATTERNS = [
     ([, status]) => t('Vector tiles unavailable (HTTP {status})', { status }),
   ],
   // Layer statuses with a number or a feed name in them: GNSS
-  // (gnss/source.js), CelesTrak groups (satellites/ingestion.js) and transit
-  // feeds (transit/ingestion.js).
+  // (gnss/source.js), GhostMaps files (ghostMaps/source.js), CelesTrak groups
+  // (satellites/ingestion.js) and transit feeds (transit/ingestion.js).
   [
     /^GNSS feed unavailable \(HTTP (\d{3})\)$/,
     ([, status]) => t('GNSS feed unavailable (HTTP {status})', { status }),
+  ],
+  [
+    /^GhostMaps file unavailable \(HTTP (\d{3})\)$/,
+    ([, status]) => t('GhostMaps file unavailable (HTTP {status})', { status }),
   ],
   [
     /^(\d+) CelesTrak groups? unavailable$/,

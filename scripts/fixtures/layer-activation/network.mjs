@@ -364,6 +364,48 @@ const fixtures = {
         generatedAt: Date.now(),
       }),
   },
+  gdelt: {
+    match: (url) => url.pathname === '/api/gdelt',
+    respond: () => {
+      const now = Date.now();
+      return json({
+        ok: true,
+        provider: 'gdelt',
+        error: null,
+        generatedAt: now,
+        windowStart: now - 60 * 60_000,
+        windowEnd: now,
+        totalRows: 4,
+        uniqueRows: 4,
+        truncated: false,
+        dropped: 0,
+        missingFiles: 0,
+        stale: false,
+        rows: Array.from({ length: 4 }, (_, index) => ({
+          stableId: `gdelt:qa-${index + 1}`,
+          provider: 'gdelt',
+          lat: AUSTIN.lat + index * 0.01,
+          lon: AUSTIN.lon + index * 0.01,
+          timeMs: now - index * 60_000,
+          eventCode: '190',
+          eventRootCode: '19',
+          quadClass: 4,
+          type: 'Fight',
+          subType: '190',
+          actors: `QA Actor ${index + 1} / QA Actor ${index + 2}`,
+          country: 'US',
+          geoName: 'Austin, Texas, United States',
+          geoPrecision: 'action',
+          mentions: 12 - index,
+          sources: 2,
+          articles: 2,
+          tone: -2.5,
+          goldstein: -10,
+          sourceUrl: 'https://example.test/gdelt',
+        })),
+      });
+    },
+  },
   insider: {
     match: (url) => url.pathname === '/api/insider',
     respond: () =>

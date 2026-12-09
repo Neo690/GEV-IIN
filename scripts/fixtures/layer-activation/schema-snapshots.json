@@ -21,6 +21,7 @@
     "flights#default": "80d4b64a03e837d9327379ed47fe731ef88a266b4ec0d9e1b3bf49c052c3b9a2",
     "gbfs#default": "76837d03f4c9a3572a501a42596d3cf91eea86b781e3834e68633924d48c423d",
     "gdacs#default": "a6f7d0359c2dad4dc8513161ac1a04aacebe6cfdf7bf4288edae9d3798d8da6a",
+    "gdelt#default": "dc02f38d6c7535bd04ee1933ba7ce5e7462daad94d5cf1acaf016f82cb5ad61a",
     "ghostmaps#default": "a26d4dbb82fc80741f799d93df525a6a453ab9c369b3b1ff35e7bb63544cb539",
     "gnss#default": "15dda0c95819633a23c5f541879f95fae1d09a64929451c53bbd9bcdfd8037d4",
     "google-places#text-search": "75822a2dbb288b7b335455327721304b5a7b89d76209cf5f792f2eff3e301519",

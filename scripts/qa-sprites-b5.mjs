@@ -18,6 +18,10 @@
  *   B3 models     : with 3D on, fleet Cesium.Model.scale === the layer's
  *                   MODEL_SCALE (both 1; legacy scale is baked into the GLB)
  *                   × CLASS_SCALE_3D[klass] per icao; tracked too
+ *   B3c disable   : disabling the flights layer removes every flights
+ *                   Cesium.Model primitive from the scene graph
+ *   B3d destroy   : calling the flights layer's destroy() directly (without
+ *                   disable first) also removes every flights Cesium.Model
  *   B4 clean      : no console errors
  *
  * Visual output (qa-shots/b5/, untracked): top-down 2D spreads of both rows,
@@ -26,9 +30,23 @@
  * acceptance test — read them.
  *
  * Run:  node scripts/qa-sprites-b5.mjs --url http://localhost:4300
+ *
+ *   --self-check   runs a clean control and two sabotaged passes: a failure to
+ *                  load the GLB models, then an incomplete flights teardown
+ *                  that must fail both the disable() and destroy() checks.
+ *                  It exits 0 only when the clean pass is green and both
+ *                  sabotaged passes exit non-zero on the expected assertion.
+ *                  This is the flights 3D smoke's own failure test; it does not
+ *                  touch the live-data canary.
+ *   --sabotage     internal, used by --self-check children:
+ *                  model-load | teardown (teardown breaks both release paths)
+ *
+ * Example: node scripts/qa-sprites-b5.mjs --url http://127.0.0.1:4173 --self-check
+ *
  * Exits non-zero if any assertion fails. Never commits anything.
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import puppeteer from 'puppeteer';
@@ -55,7 +73,29 @@ const getOpt = (name, dflt) => {
 
 const APP_URL = getOpt('--url', 'http://localhost:4173');
 const HEADFUL = getFlag('--headful');
-const SHOT_DIR = path.resolve('qa-shots/b5');
+const SELF_CHECK = getFlag('--self-check');
+const SABOTAGE_ARG = getOpt('--sabotage', null);
+const SABOTAGE = SABOTAGE_ARG && !SABOTAGE_ARG.startsWith('--') ? SABOTAGE_ARG : null;
+const MODEL_FAILURE = SABOTAGE === 'model-load';
+const TEARDOWN_FAILURE = SABOTAGE === 'teardown';
+// QA_SPRITES_SHOT_DIR keeps --self-check's sabotaged screenshots out of the
+// normal qa-shots/b5 set.
+const SHOT_DIR = path.resolve(process.env.QA_SPRITES_SHOT_DIR || 'qa-shots/b5');
+const SELF_CHECK_CHILD_TIMEOUT_MS = 300_000;
+const TEARDOWN_SETTLE_MS = 6000;
+
+if (argv.includes('--sabotage') && !SABOTAGE) {
+  console.error('--sabotage needs a value: model-load | teardown');
+  process.exit(2);
+}
+if (SABOTAGE && !MODEL_FAILURE && !TEARDOWN_FAILURE) {
+  console.error(`unknown --sabotage value: ${SABOTAGE}`);
+  process.exit(2);
+}
+if (SELF_CHECK && SABOTAGE) {
+  console.error('--self-check runs its own passes; drop --sabotage');
+  process.exit(2);
+}
 
 const FL_MODEL_SCALE = 1;         // flights.js (airplane.glb is transform-applied and meter-scale)
 const MIL_PLANE_MODEL_SCALE = 1;  // military heavy classes share the same baked airplane.glb
@@ -90,6 +130,412 @@ function record(name, ok, detail) {
   console.log(`  [${tag}] ${name}${detail ? `  — ${detail}` : ''}`);
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+function finish() {
+  const failed = results.filter((r) => r.ok === false);
+  const passed = results.filter((r) => r.ok === true);
+  console.log(`\n${'─'.repeat(60)}`);
+  console.log(`  RESULT: ${passed.length} passed, ${failed.length} failed`);
+  console.log(`${'─'.repeat(60)}\n`);
+  process.exitCode = failed.length > 0 ? 1 : 0;
+}
+
+/**
+ * Sabotage for --self-check: make every flights model release a no-op, so the
+ * layer teardown clears its state but leaves the Cesium.Model primitives in
+ * the scene graph. Returns how many model collections were patched; 0 means
+ * the injection did not arm.
+ */
+function armTeardownSabotage(page, modelIds) {
+  return page.evaluate((ids) => {
+    const v = window.__godsEyeView.viewer;
+    const flightsIds = new Set(ids);
+    let collections = 0;
+    // Same model predicate as __collectModels: a billboard collection can
+    // carry the same ids and must never be patched.
+    const isFlightsModel = (p) => p && flightsIds.has(p.id) &&
+      p.modelMatrix !== undefined && p.ready !== undefined && p.image === undefined;
+    const walk = (coll) => {
+      for (let i = 0; i < coll.length; i++) {
+        const p = coll.get(i);
+        if (!p || typeof p.length !== 'number' || typeof p.get !== 'function') continue;
+        let ownsFlightsModel = false;
+        for (let j = 0; j < p.length; j++) {
+          if (isFlightsModel(p.get(j))) { ownsFlightsModel = true; break; }
+        }
+        if (ownsFlightsModel) {
+          p.remove = () => {
+            window.__QA_TEARDOWN_HITS = (window.__QA_TEARDOWN_HITS || 0) + 1;
+            return false;
+          };
+          collections += 1;
+        } else if (p.length > 0) {
+          walk(p);
+        }
+      }
+    };
+    walk(v.scene.primitives);
+    return collections;
+  }, modelIds);
+}
+
+/**
+ * B3c probe: stop the periodic driver, capture every flights model that is up,
+ * disable the flights layer, and require all of them to be released. With
+ * `sabotage`, the release is a no-op so --self-check has a real failure to
+ * catch. A military-only driver resumes afterwards.
+ */
+async function runFlightsTeardownProbe(page, { sabotage = false } = {}) {
+  const before = await page.evaluate((flightIds) => {
+    // Stop the driver first: a tick already in flight would reject with
+    // AbortError when the layer disables, polluting B4 with a self-inflicted
+    // page error.
+    clearInterval(window.__SPR_DRIVER);
+    window.__SPR_DRIVER = null;
+    window.__SPR_STOP_FLIGHTS = true;
+    const ids = new Set(flightIds);
+    return window.__collectModels()
+      .filter((m) => m.ready && ids.has(m.id))
+      .map((m) => m.id);
+  }, SPRITES.flights.map((p) => p.icao));
+  const armed = sabotage ? await armTeardownSabotage(page, before) : 0;
+  const result = await page.evaluate(async (ids, settleMs) => {
+    await window.__godsEyeView.dataManager.setEnabled('flights', false);
+    const deadline = Date.now() + settleMs;
+    let leaked = ids.slice();
+    while (Date.now() < deadline) {
+      const alive = new Set(window.__collectModels().map((m) => m.id));
+      leaked = ids.filter((id) => alive.has(id));
+      if (leaked.length === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { leaked, hits: window.__QA_TEARDOWN_HITS || 0 };
+  }, before, TEARDOWN_SETTLE_MS);
+  // Flights is off now; keep the military cluster moving for its phase.
+  await page.evaluate(() => {
+    const dm = window.__godsEyeView.dataManager;
+    const v = window.__godsEyeView.viewer;
+    const mil = dm.layers.get('military').module;
+    window.__SPR_DRIVER = setInterval(() => {
+      Promise.resolve(mil.update(v)).catch(() => {});
+    }, 15000);
+  });
+  return { before, armed, ...result };
+}
+
+/**
+ * Sabotage for --self-check's destroy() path: keep both the model collection's
+ * remove() and the scene-graph detach of that collection from releasing the
+ * models. disable() leaves the collection in the scene, so arm this only after
+ * the B3c probe has already run; otherwise it would mask the disable check.
+ * Returns 1 when the flights model collection was found and patched.
+ */
+function armDestroySabotage(page, modelIds) {
+  return page.evaluate((ids) => {
+    const v = window.__godsEyeView.viewer;
+    const flightsIds = new Set(ids);
+    const isFlightsModel = (p) => p && flightsIds.has(p.id) &&
+      p.modelMatrix !== undefined && p.ready !== undefined && p.image === undefined;
+    const top = v.scene.primitives;
+    let collection = null;
+    for (let i = 0; i < top.length; i++) {
+      const p = top.get(i);
+      if (!p || typeof p.length !== 'number' || typeof p.get !== 'function') continue;
+      for (let j = 0; j < p.length; j++) {
+        if (isFlightsModel(p.get(j))) { collection = p; break; }
+      }
+      if (collection) break;
+    }
+    if (!collection) return 0;
+    // destroy() calls _releaseModels() before detaching the collection; make
+    // its per-model remove() a no-op just like the disable sabotage does.
+    collection.remove = function () {
+      window.__QA_TEARDOWN_HITS = (window.__QA_TEARDOWN_HITS || 0) + 1;
+      return false;
+    };
+    // destroy() then detaches the whole collection from the scene graph. Block
+    // that too, or removing the collection would destroy the models anyway.
+    const sceneRemove = top.remove;
+    top.remove = function (primitive) {
+      if (primitive === collection) {
+        window.__QA_TEARDOWN_HITS = (window.__QA_TEARDOWN_HITS || 0) + 1;
+        return false;
+      }
+      return sceneRemove.call(top, primitive);
+    };
+    return 1;
+  }, modelIds);
+}
+
+/**
+ * Restore the pre-B3d state when B3d cannot reach its destroy() call: destroy
+ * the re-enabled flights layer and restart the military driver. Without this,
+ * an early return leaves flights enabled/polling into the military/B4 phase.
+ */
+async function cleanupFlightsAfterDestroyProbe(page) {
+  await page.evaluate(async () => {
+    const dm = window.__godsEyeView.dataManager;
+    const v = window.__godsEyeView.viewer;
+    clearInterval(window.__SPR_DRIVER);
+    window.__SPR_DRIVER = null;
+    window.__SPR_STOP_FLIGHTS = true;
+    const entry = dm.layers.get('flights');
+    if (entry) {
+      try {
+        await dm.destroyLayer('flights');
+      } catch {
+        /* harness cleanup only */
+      }
+      if (dm.layers.get('flights') === entry) {
+        if (typeof dm._stopUpdateLoop === 'function') dm._stopUpdateLoop(entry);
+        entry.intervalId = null;
+        entry.enabled = false;
+        dm.layers.delete('flights');
+      }
+    }
+    const mil = dm.layers.get('military')?.module;
+    if (mil) {
+      window.__SPR_DRIVER = setInterval(() => {
+        Promise.resolve(mil.update(v)).catch(() => {});
+      }, 15000);
+    }
+  });
+}
+
+/**
+ * B3d probe: B3c leaves flights disabled, so re-enable it and wait for the
+ * models to come back, then call layer.destroy() DIRECTLY. DataManager's
+ * destroyLayer() calls disable() first when the layer is on, so testing that
+ * route would not prove destroy() itself releases anything. The manager entry
+ * is removed afterwards because the layer is gone for the rest of the smoke.
+ */
+async function runFlightsDestroyProbe(page, { sabotage = false } = {}) {
+  const reenabled = await page.evaluate(async () => {
+    const dm = window.__godsEyeView.dataManager;
+    const v = window.__godsEyeView.viewer;
+    const entry = dm.layers.get('flights');
+    if (!entry) return { ok: false, reason: 'flights layer entry missing' };
+    clearInterval(window.__SPR_DRIVER);
+    window.__SPR_DRIVER = null;
+    window.__SPR_STOP_FLIGHTS = false;
+    try {
+      await dm.setEnabled('flights', true);
+    } catch (e) {
+      return { ok: false, reason: `flights re-enable failed: ${e?.message || e}` };
+    }
+    entry.module.setParams({ models3d: true });
+    let tracked = entry.module.trackById('cbb002');
+    for (let i = 0; !tracked && i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      tracked = entry.module.trackById('cbb002');
+    }
+    const mil = dm.layers.get('military')?.module;
+    window.__SPR_DRIVER = setInterval(() => {
+      if (!window.__SPR_STOP_FLIGHTS) Promise.resolve(entry.module.update(v)).catch(() => {});
+      if (mil) Promise.resolve(mil.update(v)).catch(() => {});
+    }, 15000);
+    return { ok: true, tracked };
+  });
+  if (!reenabled.ok) {
+    await cleanupFlightsAfterDestroyProbe(page);
+    return { before: [], armed: 0, leaked: [], hits: 0, modelsUp: false, reenabled };
+  }
+  const modelsUp = await page.waitForFunction(() => {
+    const models = window.__collectModels().filter((m) => m.ready && m.show);
+    const ids = new Set(models.map((m) => m.id));
+    return ids.has('cbb001') && ids.has('cbb002') && ids.has('cbb003');
+  }, { timeout: 40000, polling: 400 }).then(() => true).catch(() => false);
+  if (!modelsUp) {
+    await cleanupFlightsAfterDestroyProbe(page);
+    return { before: [], armed: 0, leaked: [], hits: 0, modelsUp, reenabled };
+  }
+  const before = await page.evaluate((flightIds) => {
+    const ids = new Set(flightIds);
+    return window.__collectModels()
+      .filter((m) => m.ready && ids.has(m.id))
+      .map((m) => m.id);
+  }, SPRITES.flights.map((p) => p.icao));
+  const armed = sabotage ? await armDestroySabotage(page, before) : 0;
+  const result = await page.evaluate(async (ids, settleMs) => {
+    const dm = window.__godsEyeView.dataManager;
+    const v = window.__godsEyeView.viewer;
+    const entry = dm.layers.get('flights');
+    if (!entry) return { leaked: ids, hits: 0, destroyed: false, registered: false };
+    clearInterval(window.__SPR_DRIVER);
+    window.__SPR_DRIVER = null;
+    window.__SPR_STOP_FLIGHTS = true;
+    let destroyError = null;
+    try {
+      await entry.module.destroy(v);
+    } catch (e) {
+      destroyError = String(e?.message || e);
+    }
+    // Direct destroy leaves the manager entry in place; remove it so its poll
+    // cannot update a module whose viewer is already gone.
+    if (typeof dm._stopUpdateLoop === 'function') dm._stopUpdateLoop(entry);
+    else if (entry.intervalId) clearInterval(entry.intervalId);
+    entry.intervalId = null;
+    entry.enabled = false;
+    dm.layers.delete('flights');
+    const deadline = Date.now() + settleMs;
+    let leaked = ids.slice();
+    while (Date.now() < deadline) {
+      const alive = new Set(window.__collectModels().map((m) => m.id));
+      leaked = ids.filter((id) => alive.has(id));
+      if (leaked.length === 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return {
+      leaked,
+      hits: window.__QA_TEARDOWN_HITS || 0,
+      destroyed: !destroyError,
+      destroyError,
+      registered: dm.layers.has('flights'),
+    };
+  }, before, TEARDOWN_SETTLE_MS);
+  // B3c's military-only driver was cleared for the re-enable; restore it for
+  // the military 3D phase.
+  await page.evaluate(() => {
+    const dm = window.__godsEyeView.dataManager;
+    const v = window.__godsEyeView.viewer;
+    const mil = dm.layers.get('military')?.module;
+    if (mil) {
+      window.__SPR_DRIVER = setInterval(() => {
+        Promise.resolve(mil.update(v)).catch(() => {});
+      }, 15000);
+    }
+  });
+  return { before, armed, modelsUp, reenabled, ...result };
+}
+
+/** Run the smoke in a fresh process and return its exit status plus output. */
+function runSelfCheckChild(args, env = process.env) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [path.resolve(process.argv[1]), ...args],
+      { timeout: SELF_CHECK_CHILD_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env },
+      (error, stdout, stderr) => {
+        const timedOut = Boolean(error && (error.killed || error.signal));
+        resolve({
+          status: error
+            ? timedOut || typeof error.code !== 'number'
+              ? null
+              : error.code
+            : 0,
+          timedOut,
+          output: `${stdout}\n${stderr}`,
+        });
+      },
+    );
+  });
+}
+
+/**
+ * Prove the smoke still fails when its two 3D safety properties break.
+ *
+ * The clean control is important: without it, a smoke that always exits 1
+ * would make both sabotage cases look successful. Each case is a real child
+ * process, so this checks the actual exit code, not an in-process boolean.
+ * A sabotage only passes when its injection really armed, the specific
+ * assertion was the one that failed, and the process exited 1 (not 2, which is
+ * a harness crash, and not a timeout, which proves nothing about assertions).
+ */
+async function runSelfCheck() {
+  console.log('\nSelf-check — flights 3D smoke failure detection');
+  const cases = [
+    {
+      name: 'clean control',
+      args: [],
+      want: 'pass',
+      // Exit 0 alone would still pass if the 3D phases silently stopped
+      // running, so name the assertions this control vouches for.
+      passLines: [
+        { re: /\[PASS\] 3D flights:/, label: '3D flights' },
+        { re: /\[PASS\] B3c flights:/, label: 'B3c flights' },
+        { re: /\[PASS\] B3d flights:/, label: 'B3d flights' },
+      ],
+    },
+    {
+      name: 'model-load failure',
+      args: ['--sabotage', 'model-load'],
+      want: 'fail',
+      armed: [
+        { re: /SABOTAGE model-load: aborted [1-9]\d* \/models\/\*\.glb request/, label: 'model-load' },
+      ],
+      markers: [
+        { re: /3D flights:/, label: '3D flights' },
+      ],
+    },
+    {
+      name: 'incomplete teardown',
+      args: ['--sabotage', 'teardown'],
+      want: 'fail',
+      armed: [
+        { re: /SABOTAGE teardown: [1-9]\d* flights model collection/, label: 'disable' },
+        { re: /SABOTAGE destroy: [1-9]\d* flights model collection/, label: 'destroy' },
+      ],
+      markers: [
+        { re: /B3c flights:/, label: 'B3c flights' },
+        { re: /B3d flights:/, label: 'B3d flights' },
+      ],
+    },
+  ];
+  for (const testCase of cases) {
+    const args = ['--url', APP_URL, ...testCase.args];
+    console.log(`  run: ${testCase.name} (${args.join(' ')})`);
+    const childEnv = testCase.want === 'fail'
+      ? {
+          ...process.env,
+          QA_SPRITES_SHOT_DIR: path.join(SHOT_DIR, 'sabotage', testCase.name.replace(/\s+/g, '-')),
+        }
+      : process.env;
+    const child = await runSelfCheckChild(args, childEnv);
+    const plain = child.output.replace(/\x1b\[[0-9;]*m/g, '');
+    const lines = plain.split('\n');
+    const missingPass = (testCase.passLines || [])
+      .filter((want) => !lines.some((line) => want.re.test(line)))
+      .map((want) => want.label);
+    const missingArmed = (testCase.armed || [])
+      .filter((want) => !want.re.test(plain))
+      .map((want) => want.label);
+    const markers = testCase.markers || [];
+    const failedLines = markers.map((want) =>
+      lines.find((line) => /\[FAIL\]/.test(line) && want.re.test(line)));
+    const missingFail = markers
+      .filter((_, i) => !failedLines[i])
+      .map((want) => want.label);
+    const armed = missingArmed.length === 0;
+    const ok = testCase.want === 'pass'
+      ? child.status === 0 && !child.timedOut && missingPass.length === 0
+      : child.status === 1 && !child.timedOut && armed && missingFail.length === 0;
+    const notes = [child.timedOut ? 'timed out' : `exit=${child.status}`];
+    if (missingArmed.length) notes.push(`injection did not arm: ${missingArmed.join(', ')}`);
+    if (missingPass.length) notes.push(`missing PASS: ${missingPass.join(', ')}`);
+    if (testCase.want === 'fail' && missingFail.length)
+      notes.push(`missing FAIL: ${missingFail.join(', ')}`);
+    record(
+      `self-check ${testCase.name}: smoke ${testCase.want === 'pass' ? 'passes when clean' : 'exits in error'}`,
+      ok,
+      notes.join('; '),
+    );
+    if (!ok) {
+      const failLines = lines.filter((line) => /\[FAIL\]/.test(line));
+      if (failLines.length) {
+        console.log('  child FAIL lines:');
+        console.log(failLines.map((line) => `    ${line.trim()}`).join('\n'));
+      }
+      console.log('  child output tail:');
+      console.log(lines.slice(-25).map((line) => `    ${line}`).join('\n'));
+    }
+    // A red clean control makes both sabotage cases meaningless (they would
+    // "pass" on a smoke that is simply always red), so do not run them.
+    if (testCase.want === 'pass' && !ok) {
+      record('self-check aborted: clean control is red, sabotage results would be meaningless', false, notes.join('; '));
+      break;
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Synthetic straight-flying aircraft.
@@ -150,6 +596,11 @@ const expectedMilitary = new Map(SPRITES.military.map((p) => [p.hex, classifyAir
 
 // ---------------------------------------------------------------------------
 async function main() {
+  if (SELF_CHECK) {
+    await runSelfCheck();
+    finish();
+    return;
+  }
   console.log(`\nType-aware sprite QA (Batch 5 / skylight Tasks 8+9)`);
   console.log(`  App URL : ${APP_URL}\n`);
   console.log(`  Expected classes — flights: ${[...expectedFlights.entries()].map(([k, v]) => `${k}:${v}`).join(' ')}`);
@@ -197,6 +648,21 @@ async function main() {
     page.on('response', (response) => {
       if (response.status() >= 500) httpErrors.push(`${response.status()} ${response.url()}`);
     });
+
+    let abortedModels = 0;
+    if (MODEL_FAILURE) {
+      // Sabotage: every GLB asset fails to load. The 3D assertions must then
+      // time out and the smoke must exit non-zero.
+      await page.setRequestInterception(true);
+      page.on('request', (request) => {
+        if (/\/models\/[^?]+\.glb(\?|$)/i.test(request.url())) {
+          abortedModels += 1;
+          request.abort('failed');
+        } else {
+          request.continue();
+        }
+      });
+    }
 
     // ---- Straight-flight fetch shim (installed before any app code runs) ----
     await page.evaluateOnNewDocument((spec) => {
@@ -360,7 +826,12 @@ async function main() {
         await mil.update(v);
       }
       window.__SPR.timeOffsetSec = 0;
-      window.__SPR_DRIVER = setInterval(() => { fl.update(v); mil.update(v); }, 15000);
+      // update() rejects with AbortError when the layer disables mid-update;
+      // catch it so the harness never turns its own abort into a page error.
+      window.__SPR_DRIVER = setInterval(() => {
+        if (!window.__SPR_STOP_FLIGHTS) Promise.resolve(fl.update(v)).catch(() => {});
+        Promise.resolve(mil.update(v)).catch(() => {});
+      }, 15000);
       return { fl: fl.getStats().count, mil: mil.getStats().count, hits: window.__SPR_HITS };
     });
     console.log(`  flights count=${primed.fl} military count=${primed.mil} | shim hits opensky=${primed.hits.opensky} mil=${primed.hits.mil}`);
@@ -475,6 +946,7 @@ async function main() {
     }, { timeout: 40000, polling: 400 }).then(() => true).catch(() => false);
     record('3D flights: tracked model + 2 fleet cluster models rendered', flModelsUp, flModelsUp ? 'all up' : 'timed out');
 
+
     if (flModelsUp) {
       const flModels = await page.evaluate(() => window.__collectModels().filter((m) => m.ready));
       const modelScaleBad = [];
@@ -502,6 +974,50 @@ async function main() {
       await zoomToRange(450);
       await page.screenshot({ path: path.join(SHOT_DIR, 'b5-3d-flights-close.png') });
       console.log('  saved b5-3d-flights-close.png (450 m range: widebody left, airliner center, fastjet right)');
+
+      // ======================================================================
+      // B3c — disable(): the layer's disable path must release every 3D model
+      // ======================================================================
+      const teardown = await runFlightsTeardownProbe(page, { sabotage: TEARDOWN_FAILURE });
+      if (TEARDOWN_FAILURE) {
+        console.log(`SABOTAGE teardown: ${teardown.armed} flights model collection(s) will not release`);
+      }
+      record('B3c flights: disable() removes every flights 3D model',
+        teardown.before.length >= 3 && teardown.leaked.length === 0,
+        teardown.before.length < 3
+          ? `only ${teardown.before.length} flights models were up before disable`
+          : teardown.leaked.length
+            ? `still in scene: ${teardown.leaked.join(' ')}${teardown.hits ? ` (release calls ignored: ${teardown.hits})` : ''}`
+            : `${teardown.before.length} models released`);
+
+      // ======================================================================
+      // B3d — destroy(): re-enable and reload, then call layer.destroy()
+      // directly. destroyLayer() would call disable() first and hide a leak.
+      // ======================================================================
+      const destroyProbe = await runFlightsDestroyProbe(page, { sabotage: TEARDOWN_FAILURE });
+      if (TEARDOWN_FAILURE) {
+        console.log(`SABOTAGE destroy: ${destroyProbe.armed} flights model collection(s) will not detach`);
+      }
+      record('B3d flights: destroy() removes every flights 3D model',
+        destroyProbe.before.length >= 3 && destroyProbe.leaked.length === 0 &&
+          destroyProbe.destroyed,
+        destroyProbe.before.length < 3
+          ? `only ${destroyProbe.before.length} flights models were up before destroy${destroyProbe.reenabled?.ok === false ? ` (${destroyProbe.reenabled.reason})` : ''}`
+          : destroyProbe.leaked.length
+            ? `still in scene: ${destroyProbe.leaked.join(' ')}${destroyProbe.hits ? ` (release/detach calls ignored: ${destroyProbe.hits})` : ''}`
+            : destroyProbe.destroyError
+              ? `destroy() threw: ${destroyProbe.destroyError}`
+              : !destroyProbe.destroyed
+                ? 'destroy() did not run'
+                : `${destroyProbe.before.length} models released by destroy()${destroyProbe.registered ? ' (manager entry cleanup failed)' : ''}`);
+    }
+
+    if (MODEL_FAILURE) {
+      // Prove the injection armed: interception being on is not enough, at
+      // least one GLB request must actually have been aborted.
+      console.log(
+        `SABOTAGE model-load: aborted ${abortedModels} /models/*.glb request(s)`,
+      );
     }
 
     // ========================================================================
@@ -560,15 +1076,6 @@ async function main() {
     finish();
   } finally {
     await browser.close();
-  }
-
-  function finish() {
-    const failed = results.filter((r) => r.ok === false);
-    const passed = results.filter((r) => r.ok === true);
-    console.log(`\n${'─'.repeat(60)}`);
-    console.log(`  RESULT: ${passed.length} passed, ${failed.length} failed`);
-    console.log(`${'─'.repeat(60)}\n`);
-    process.exitCode = failed.length > 0 ? 1 : 0;
   }
 }
 

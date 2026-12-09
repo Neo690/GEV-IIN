@@ -23,8 +23,18 @@ function readKey(file) {
 /** Serialize malformed-file repair; ordinary first creation still uses link(). */
 function repairKey(file, tmp, key) {
   const lock = `${file}.repair-lock`;
-  const deadline = Date.now() + 2000;
+  const lockDeadline = Date.now() + 2000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  // A transient sharing violation is not a published key: keep waiting.
+  const readWinner = () => {
+    try {
+      return readKey(file);
+    } catch (error) {
+      if (['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error.code))
+        return null;
+      throw error;
+    }
+  };
   let fd;
   for (;;) {
     try {
@@ -33,9 +43,9 @@ function repairKey(file, tmp, key) {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       // Another repair may already have published a usable key.
-      const winner = readKey(file);
+      const winner = readWinner();
       if (winner) return winner;
-      if (Date.now() >= deadline) {
+      if (Date.now() >= lockDeadline) {
         throw Object.assign(new Error('panel key repair is busy'), {
           code: 'ETIMEDOUT',
         });
@@ -45,10 +55,27 @@ function repairKey(file, tmp, key) {
   }
   try {
     // A repair completed between our earlier read and acquiring the lock.
-    const winner = readKey(file);
+    const winner = readWinner();
     if (winner) return winner;
-    fs.renameSync(tmp, file);
-    return key;
+    // The replace gets its own window after the lock is acquired; waiting for
+    // the lock above must not consume the time needed to retry the replace.
+    const replaceDeadline = Date.now() + 2000;
+    // Windows can refuse to replace the malformed target while another
+    // process is reading it (EPERM/EACCES/EBUSY), even though this process
+    // owns the repair lock. Keep the lock and retry the replace instead of
+    // falling back to a second key. POSIX rename() normally succeeds first try.
+    for (;;) {
+      try {
+        fs.renameSync(tmp, file);
+        return key;
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+        const published = readWinner();
+        if (published) return published;
+        if (Date.now() >= replaceDeadline) throw error;
+        Atomics.wait(pause, 0, 0, 10);
+      }
+    }
   } finally {
     fs.closeSync(fd);
     fs.rmSync(lock, { force: true });

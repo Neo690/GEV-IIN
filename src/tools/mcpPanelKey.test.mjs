@@ -135,7 +135,7 @@ test('concurrent malformed-file repairs return the same persisted key', async (t
     let reads = 0;
     fs.readFileSync = function (target, ...args) {
       const text = original.call(this, target, ...args);
-      if (target === file && ++reads === 2) {
+      if (target === file && ++reads === 1) {
         // Both processes capture the actual malformed contents before either
         // can replace them. The old unchecked rename returns two different keys.
         fs.writeFileSync(marker, 'ready');

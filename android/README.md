@@ -180,7 +180,7 @@ their `server/providers` counterparts:
 | `/api/military`, `/api/adsblol/mil`        | adsb.lol + adsb.fi `/v2/mil`, merged by ICAO24 | 12 s per feed                                |
 | `/api/adsbdb/{callsign,aircraft}/{id}`     | adsbdb v0                       | 1 h                                                       |
 | `/api/launches`                            | Launch Library 2                | 15 min                                                    |
-| `/api/radiation`                           | BfS, Health Canada, Safecast, radmon.org, NOAA SWPC | In-app via `/api/upstream` |
+| `/api/radiation`                           | BfS, Health Canada, Safecast, radmon.org, uRADMonitor, wostrahlung.de, NOAA SWPC | In-app (relay; uRADMonitor direct) |
 | `/api/tomtom/status`                       | local                           | `hasKey: false`                                           |
 
 The calls are issued from Java, so no CORS applies and no browser `Origin` is

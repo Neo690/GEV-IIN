@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DOSE_BANDS,
+  MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK,
   READING_LABEL_CELL_DEG,
   READING_LABEL_LIMIT,
   SAFECAST_CPM_PER_USVH,
+  capStationsPerNetwork,
+  dedupeStations,
   doseBand,
   formatDose,
   selectReadingCohort,
@@ -15,6 +19,9 @@ import {
   normalizeSafecastSnapshot,
   normalizeSpaceReadings,
   normalizeUradmonitorSnapshot,
+  normalizeWostrahlungSnapshot,
+  WOSTRAHLUNG_FEEDS,
+  readingLabel,
   readingsInView,
 } from './records.js';
 
@@ -67,6 +74,68 @@ test('BfS hourly values are kept in µSv/h and unplaceable rows are dropped', ()
     at: '2026-10-24T20:00:00.000Z',
   });
   assert.equal(normalizeBfsSnapshot({}, {}), null);
+});
+
+test('a decoder keeps exactly the network share and flags only overflow', () => {
+  assert.ok(
+    MAX_STATIONS_PER_NETWORK < MAX_STATIONS,
+    'a network share must leave room in the snapshot budget for other networks',
+  );
+  const features = (count) =>
+    Array.from({ length: count }, (_, index) =>
+      feature(10 + (index % 100) / 100, 50 + (index % 80) / 100, {
+        kenn: `station-${index}`,
+        value: 0.1,
+      }),
+    );
+  let truncated = false;
+  const exact = normalizeBfsSnapshot(
+    { features: features(MAX_STATIONS_PER_NETWORK) },
+    {
+      onTruncated: () => {
+        truncated = true;
+      },
+    },
+  );
+  assert.equal(exact.length, MAX_STATIONS_PER_NETWORK);
+  assert.equal(truncated, false, 'exactly at the cap is not truncated');
+
+  truncated = false;
+  const over = normalizeBfsSnapshot(
+    { features: features(MAX_STATIONS_PER_NETWORK + 1) },
+    {
+      onTruncated: () => {
+        truncated = true;
+      },
+    },
+  );
+  assert.equal(over.length, MAX_STATIONS_PER_NETWORK);
+  assert.equal(truncated, true, 'one valid row beyond the cap is truncated');
+});
+
+test('the per-network cap helper gives every network its own share', () => {
+  const rows = [
+    ...Array.from({ length: 3000 }, (_, index) => ({
+      id: `bfs-${index}`,
+      network: 'bfs',
+    })),
+    ...Array.from({ length: 100 }, (_, index) => ({
+      id: `safecast-${index}`,
+      network: 'safecast',
+    })),
+  ];
+  const capped = capStationsPerNetwork(rows);
+  const counts = new Map();
+  for (const row of capped)
+    counts.set(row.network, (counts.get(row.network) || 0) + 1);
+  assert.equal(counts.get('bfs'), MAX_STATIONS_PER_NETWORK);
+  assert.equal(counts.get('safecast'), 100);
+  assert.equal(capped.length, MAX_STATIONS_PER_NETWORK + 100);
+
+  const small = capStationsPerNetwork(rows, 3);
+  assert.equal(small.filter((row) => row.network === 'bfs').length, 3);
+  assert.equal(small.filter((row) => row.network === 'safecast').length, 3);
+  assert.equal(small.length, 6);
 });
 
 test('Health Canada nSv/h readings become µSv/h', () => {
@@ -156,6 +225,108 @@ const radmonSnapshot = ({
     at,
   ]);
 
+test('the remaining decoders honor the network share', () => {
+  const now = Date.parse('2026-10-24T21:00:00Z');
+  const cases = [
+    [
+      'canada',
+      normalizeCanadaSnapshot,
+      (count) => ({
+        features: Array.from({ length: count }, (_, index) =>
+          feature(10 + (index % 100) / 100, 50 + (index % 80) / 100, {
+            OBJECTID: 7000 + index,
+            location_name: `Canada station ${index}`,
+            latest_value_nSvHr: 29,
+            time: 1792872900000,
+          }),
+        ),
+      }),
+    ],
+    [
+      'radmon',
+      normalizeRadmonSnapshot,
+      (count) =>
+        radmonSnapshot({
+          users: Array.from({ length: count }, (_, index) => `radmon-${index}`),
+          names: Array.from({ length: count }, (_, index) => `Radmon ${index}`),
+          cpms: Array.from({ length: count }, () => '20.4'),
+          statuses: Array.from({ length: count }, () => '0'),
+          lats: Array.from({ length: count }, () => '40.3783'),
+          lons: Array.from({ length: count }, () => '-3.53188'),
+          factors: Array.from({ length: count }, () => '0.0057'),
+          at: 1792876968,
+        }),
+    ],
+    [
+      'safecast',
+      normalizeSafecastSnapshot,
+      (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: 100000 + index,
+          value: 334,
+          unit: 'cpm',
+          latitude: 40 + (index % 80) / 1000,
+          longitude: 5 + (index % 100) / 1000,
+          captured_at: '2026-10-24T20:00:00Z',
+        })),
+    ],
+    [
+      'uradmonitor',
+      normalizeUradmonitorSnapshot,
+      (count) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: `unit-${index}`,
+          status: 1,
+          last_cpm: 20,
+          factor: 0.01,
+          timelast: now / 1000 - 600,
+          latitude: 48.85 + (index % 100) / 1000,
+          longitude: 2.35,
+          city: 'Paris',
+          country: 'FR',
+        })),
+    ],
+    [
+      'wostrahlung',
+      (payload, options) =>
+        normalizeWostrahlungSnapshot(payload, options.now, options),
+      (count) => ({
+        unit: 'µSv/h',
+        stations: Array.from({ length: count }, (_, index) => ({
+          id: `WO-${index}`,
+          name: `Wostrahlung ${index}`,
+          cc: 'FI',
+          src: 'fi',
+          lat: 60 + (index % 80) / 1000,
+          lon: 24,
+          v: 0.05,
+          ts: '2026-10-24T20:00:00Z',
+        })),
+      }),
+    ],
+  ];
+  for (const [name, normalize, payload] of cases) {
+    for (const limit of [3, MAX_STATIONS_PER_NETWORK]) {
+      for (const count of [limit, limit + 1]) {
+        let truncated = false;
+        const rows = normalize(payload(count), {
+          now,
+          maxStations: limit,
+          onTruncated: () => {
+            truncated = true;
+          },
+        });
+        assert.equal(rows.length, limit, `${name}: ${limit}/${count}`);
+        assert.equal(
+          truncated,
+          count > limit,
+          `${name}: truncation at ${limit}/${count}`,
+        );
+      }
+    }
+  }
+});
+
 test('radmon station counts become µSv/h with their own factor', () => {
   const rows = normalizeRadmonSnapshot(
     radmonSnapshot({
@@ -227,6 +398,158 @@ test('uRADMonitor units are read only while online, fresh and placeable', () => 
   assert.equal(normalizeUradmonitorSnapshot({ error: 'no' }), null);
 });
 
+test('Wostrahlung rows keep their upstream and refuse an unknown unit', () => {
+  const now = Date.parse('2026-12-08T12:00:00Z');
+  const rows = normalizeWostrahlungSnapshot(
+    {
+      unit: 'µSv/h',
+      stations: [
+        {
+          id: 'FI-1',
+          name: 'Helsinki Töölö',
+          cc: 'FI',
+          src: 'fi',
+          lat: 60.1721,
+          lon: 24.9322,
+          v: 0.108,
+          ts: '2026-12-08T11:20:00Z',
+        },
+        // The US feed omits `src`; the country code still names the operator.
+        {
+          id: 'US-1',
+          name: 'Anchorage, AK',
+          cc: 'US',
+          lat: 61.2163,
+          lon: -149.8949,
+          v: 0.033,
+          ts: '2026-12-08T08:33:00Z',
+        },
+        // The same station repeated inside one feed.
+        {
+          id: 'FI-1',
+          name: 'Helsinki duplicate',
+          cc: 'FI',
+          src: 'fi',
+          lat: 60.1721,
+          lon: 24.9322,
+          v: 9,
+          ts: '2026-12-08T11:20:00Z',
+        },
+        {
+          id: 'XX-1',
+          name: 'Unknown network',
+          cc: 'XX',
+          lat: 1,
+          lon: 2,
+          v: 0.2,
+          ts: '2026-12-08T11:20:00Z',
+        },
+        { id: 'unplaced', lat: null, lon: 2, v: 0.2 },
+        { id: 'negative', lat: 1, lon: 2, v: -1 },
+        // A monitor that stopped reporting two days ago is not current.
+        {
+          id: 'stale',
+          name: 'Stale',
+          cc: 'FI',
+          src: 'fi',
+          lat: 3,
+          lon: 3,
+          v: 0.2,
+          ts: '2026-12-06T00:00:00Z',
+        },
+      ],
+    },
+    now,
+  );
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['FI-1', 'US-1', 'XX-1'],
+  );
+  assert.equal(rows[0].network, 'wostrahlung');
+  assert.equal(rows[0].origin, 'STUK');
+  assert.equal(rows[0].usvh, 0.108);
+  assert.equal(rows[0].at, '2026-12-08T11:20:00.000Z');
+  assert.equal(rows[1].origin, 'EPA RadNet');
+  assert.equal(rows[2].origin, 'XX', 'an unmapped code is still named');
+
+  // nSv/h is converted rather than drawn a thousand times too high.
+  const nano = normalizeWostrahlungSnapshot(
+    {
+      unit: 'nSv/h',
+      stations: [
+        {
+          id: 'SE-1',
+          cc: 'SE',
+          lat: 59.3,
+          lon: 18.1,
+          v: 120,
+          ts: '2026-12-08T11:20:00Z',
+        },
+      ],
+    },
+    now,
+  );
+  assert.equal(nano[0].usvh, 0.12);
+  assert.equal(nano[0].origin, 'SSM');
+
+  // An unrecognised unit is refused instead of guessed.
+  assert.equal(
+    normalizeWostrahlungSnapshot({ unit: 'cpm', stations: [] }),
+    null,
+  );
+  assert.equal(normalizeWostrahlungSnapshot({ stations: [] }).length, 0);
+  assert.equal(normalizeWostrahlungSnapshot({ unit: 'µSv/h' }), null);
+  assert.equal(normalizeWostrahlungSnapshot(null), null);
+});
+
+test('Wostrahlung reads the EU and US feeds with their own caps', () => {
+  assert.deepEqual(
+    WOSTRAHLUNG_FEEDS.map((feed) => [
+      feed.id,
+      new URL(feed.url).pathname,
+      feed.limit,
+    ]),
+    [
+      ['eu', '/api/eu', 1400],
+      ['us', '/api/us', 200],
+    ],
+  );
+});
+
+test('a station republished by an aggregator is kept once, from its primary', () => {
+  const rows = [
+    { id: 'a', network: 'bfs', lat: 50.0, lon: 10.0, usvh: 0.1 },
+    // The same id twice in one network.
+    { id: 'a', network: 'bfs', lat: 50.0, lon: 10.0, usvh: 9 },
+    // A relayed copy of the same site.
+    { id: 'WO-1', network: 'wostrahlung', lat: 50.0, lon: 10.0, usvh: 0.2 },
+    // Two detectors on one roof of one network are two stations.
+    { id: 'b', network: 'bfs', lat: 51.0, lon: 11.0, usvh: 0.1 },
+    { id: 'c', network: 'bfs', lat: 51.0, lon: 11.0, usvh: 0.12 },
+    { id: 'd', network: 'wostrahlung', lat: 52.0, lon: 12.0, usvh: 0.2 },
+    // Two independent networks at one site are two instruments, not a repeat.
+    { id: 'u1', network: 'uradmonitor', lat: 53.0, lon: 13.0, usvh: 0.1 },
+    { id: 'sf1', network: 'safecast', lat: 53.0, lon: 13.0, usvh: 0.2 },
+    // Two metres from the BfS site: a different instrument, not a relay.
+    { id: 'WO-2', network: 'wostrahlung', lat: 50.00002, lon: 10.0, usvh: 0.2 },
+  ];
+  const kept = dedupeStations(rows);
+  assert.deepEqual(
+    kept.map((row) => `${row.network}:${row.id}`),
+    [
+      'bfs:a',
+      'bfs:b',
+      'bfs:c',
+      'wostrahlung:d',
+      'uradmonitor:u1',
+      'safecast:sf1',
+      'wostrahlung:WO-2',
+    ],
+  );
+  assert.equal(kept[0].usvh, 0.1, 'the primary network reading wins');
+  assert.deepEqual(dedupeStations(null), []);
+});
+
 test('space radiation takes the newest ≥10 MeV flux and Kp, and bands them', () => {
   const calm = normalizeSpaceReadings({
     protons: [
@@ -262,6 +585,15 @@ test('a server snapshot keeps known networks only and rejects undated answers', 
     fetchedAt: 1792900000000,
     stations: [
       { id: 'a', network: 'bfs', name: 'Ebern', lat: 50, lon: 10, usvh: 0.1 },
+      {
+        id: 'w1',
+        network: 'wostrahlung',
+        name: 'Helsinki',
+        origin: 'STUK',
+        lat: 60.17,
+        lon: 24.93,
+        usvh: 0.108,
+      },
       { id: 'b', network: 'unknown-network', lat: 50, lon: 10, usvh: 0.1 },
       { id: 'c', network: 'canada', lat: 120, lon: 10, usvh: 0.1 },
     ],
@@ -270,11 +602,42 @@ test('a server snapshot keeps known networks only and rejects undated answers', 
   });
   assert.deepEqual(
     snapshot.stations.map((row) => row.id),
-    ['a'],
+    ['a', 'w1'],
+  );
+  assert.equal(
+    snapshot.stations[1].origin,
+    'STUK',
+    'the upstream credit survives the client validator',
   );
   assert.equal(snapshot.fetchedAt, 1792900000000);
   assert.equal(snapshot.space.band, 'calm');
   assert.equal(normalizeRadiationSnapshot({ stations: [] }), null);
+});
+
+test('the client snapshot applies each network share before the global budget', () => {
+  const stations = [
+    ...Array.from({ length: 5000 }, (_, index) => ({
+      id: `bfs-${index}`,
+      network: 'bfs',
+      lat: 50,
+      lon: 10,
+      usvh: 0.1,
+    })),
+    ...Array.from({ length: 100 }, (_, index) => ({
+      id: `safecast-${index}`,
+      network: 'safecast',
+      lat: 40,
+      lon: 5,
+      usvh: 0.2,
+    })),
+  ];
+  const snapshot = normalizeRadiationSnapshot({ fetchedAt: 1, stations });
+  const counts = new Map();
+  for (const row of snapshot.stations)
+    counts.set(row.network, (counts.get(row.network) || 0) + 1);
+  assert.equal(counts.get('bfs'), MAX_STATIONS_PER_NETWORK);
+  assert.equal(counts.get('safecast'), 100, 'the other network keeps its rows');
+  assert.equal(snapshot.stations.length, MAX_STATIONS_PER_NETWORK + 100);
 });
 
 test('the in-view list is worst-first, bounded, and clipped to the camera', () => {
@@ -294,6 +657,26 @@ test('the in-view list is worst-first, bounded, and clipped to the camera', () =
     ['2', '3'],
   );
   assert.equal(readingsInView(rows, null, 10).length, 4);
+});
+
+test('the readout names the upstream behind an aggregated reading', () => {
+  assert.equal(
+    readingLabel({ network: 'bfs', name: 'Ebern' }),
+    'Ebern · BfS ODL',
+    'a native network keeps its two-part text',
+  );
+  assert.equal(
+    readingLabel({ network: 'wostrahlung', name: 'Helsinki', origin: 'STUK' }),
+    'Helsinki · STUK · wostrahlung.de',
+  );
+  assert.equal(
+    readingLabel({ network: 'wostrahlung', name: '', origin: 'STUK' }),
+    'wostrahlung.de · STUK',
+  );
+  assert.equal(
+    readingLabel({ network: 'wostrahlung', name: '' }),
+    'wostrahlung.de',
+  );
 });
 
 test('dose text is precise enough to separate background from an elevation', () => {

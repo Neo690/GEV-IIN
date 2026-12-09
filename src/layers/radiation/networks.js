@@ -4,7 +4,7 @@ import { t } from '../../i18n/index.js';
 /**
  * The radiation networks a person switched off in the Layers row.
  *
- * The four keyless networks overlap by design — Germany is covered by BfS and
+ * The keyless networks overlap by design — Germany is covered by BfS and
  * by whoever runs a radmon.org station there, and Safecast is everywhere — so
  * a reader watching one country may still not want three sets of dots on the
  * same map. The row lists every registered network with a switch and its
@@ -151,13 +151,18 @@ export function radiationNetworkList({ hidden, sources = [], onToggle }) {
       notes.push(
         `${t(checked ? 'Shown' : 'Hidden')} · ${t('Stations: {count}', { count })}`,
       );
-      // A source that failed, and one this build cannot reach without a key,
-      // read the same on screen ("0") but mean different things.
+      // A source that failed, one that answered but lost a region, and one
+      // this build cannot reach without a key read differently on purpose.
+      if (answer?.partial) notes.push(t('Partial coverage'));
+      if (answer?.truncated) notes.push(t('Capped'));
       if (answer && answer.ok === false) notes.push(t('Unavailable'));
       if (!answer && network.requiresKey) notes.push(t('Needs an API key'));
+      const text = count ? `${network.label} · ${count}` : network.label;
       return {
         id,
-        text: count ? `${network.label} · ${count}` : network.label,
+        // A touch reader never sees the title, so a capped count says so in
+        // the row itself rather than only in its tooltip.
+        text: answer?.truncated ? `${text} · ${t('Capped')}` : text,
         checked,
         title: notes.join(' · '),
         onClick: () => onToggle(id, !checked),

@@ -87,6 +87,7 @@ test('the switch list follows the registry and carries each count', () => {
       { id: 'canada', ok: true, count: 82 },
       { id: 'safecast', ok: true, count: 999 },
       { id: 'radmon', ok: true, count: 283 },
+      { id: 'wostrahlung', ok: true, count: 1400, truncated: true },
       // uRADMonitor is absent: this server has no keys for it.
     ],
     onToggle: (id, visible) => toggles.push([id, visible]),
@@ -110,6 +111,10 @@ test('the switch list follows the registry and carries each count', () => {
   assert.equal(byId('uradmonitor').checked, true);
   assert.match(byId('uradmonitor').title, /Stations: 0/);
   assert.match(byId('uradmonitor').title, /API key/);
+  // A capped feed says so, so its count is not mistaken for its full network.
+  assert.equal(byId('wostrahlung').text, 'wostrahlung.de · 1400 · Capped');
+  assert.match(byId('wostrahlung').title, /Capped/);
+  assert.doesNotMatch(byId('bfs').title, /Capped/);
 
   byId('radmon').onClick();
   byId('safecast').onClick();

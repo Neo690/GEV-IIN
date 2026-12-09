@@ -28,11 +28,11 @@ const HOVER_PICK_THROTTLE_MS = 50;
 
 /** English source strings for the severity legend. */
 const BAND_LABELS = Object.freeze({
-  critical: 'Critical',
-  high: 'High',
-  medium: 'Medium',
-  low: 'Low',
-  unscored: 'Unscored',
+  critical: msg('Critical'),
+  high: msg('High'),
+  medium: msg('Medium'),
+  low: msg('Low'),
+  unscored: msg('Unscored'),
 });
 
 /** A lazy DOM tooltip owned by this layer alone. */

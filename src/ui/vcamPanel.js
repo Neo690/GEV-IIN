@@ -45,7 +45,7 @@ function vcamElements(root = document) {
 
 function statusText(state) {
   if (state.status === 'error')
-    return t(state.error || 'Phone camera unavailable');
+    return t(state.error || msg('Phone camera unavailable'));
   if (state.status === 'starting') return t('Starting…');
   if (state.status === 'idle') return t('Phone camera off');
   if (!state.phoneConnected)
