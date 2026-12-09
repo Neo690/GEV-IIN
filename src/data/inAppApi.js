@@ -22,8 +22,10 @@ import { normalizeFirePerimeterSnapshot } from '../layers/perimeters/records.js'
 import { msg } from '../i18n/marker.js';
 import {
   MAX_STATIONS as RADIATION_MAX_STATIONS,
+  MAX_STATIONS_PER_NETWORK as RADIATION_MAX_STATIONS_PER_NETWORK,
   SAFECAST_MAX_AGE_MS,
   WOSTRAHLUNG_FEEDS,
+  capStationsPerNetwork,
   dedupeStations,
   normalizeBfsSnapshot,
   normalizeCanadaSnapshot,
@@ -31,6 +33,7 @@ import {
   normalizeSafecastSnapshot,
   normalizeSpaceReadings,
   normalizeWostrahlungSnapshot,
+  selectStationsWithinBudget,
 } from '../layers/radiation/records.js';
 import {
   geomagneticLevel,
@@ -1022,24 +1025,28 @@ export async function radiationResponse({
     {
       id: 'bfs',
       url: BFS_URL,
-      decode: normalizeBfsSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeBfsSnapshot(payload, options),
     },
     {
       id: 'canada',
       url: CANADA_URL,
-      decode: normalizeCanadaSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeCanadaSnapshot(payload, options),
     },
     {
       id: 'safecast',
       url: `${SAFECAST_URL}?per_page=${SAFECAST_LIMIT}&since=${encodeURIComponent(
         new Date(clock - SAFECAST_MAX_AGE_MS).toISOString(),
       )}`,
-      decode: (payload) => normalizeSafecastSnapshot(payload, { now: clock }),
+      decode: (payload, _now, options) =>
+        normalizeSafecastSnapshot(payload, { now: clock, ...options }),
     },
     {
       id: 'radmon',
       url: RADMON_URL,
-      decode: normalizeRadmonSnapshot,
+      decode: (payload, _now, options) =>
+        normalizeRadmonSnapshot(payload, options),
     },
   ];
 
@@ -1053,8 +1060,8 @@ export async function radiationResponse({
         'X-User-id': String(uradmonitorId),
         'X-User-hash': String(uradmonitorHash),
       },
-      decode: (payload) =>
-        normalizeUradmonitorSnapshot(payload, { now: clock }),
+      decode: (payload, _now, options) =>
+        normalizeUradmonitorSnapshot(payload, { now: clock, ...options }),
     });
 
   // The aggregator goes last: a station it relays from a primary network is
@@ -1072,27 +1079,56 @@ export async function radiationResponse({
         const feeds = await Promise.allSettled(
           net.feeds.map(async (feed) => {
             const payload = await readJson(feed.url, net.headers);
-            const rows = net.decode(payload, clock);
+            let truncated = false;
+            const rows = net.decode(payload, clock, {
+              maxStations: RADIATION_MAX_STATIONS_PER_NETWORK,
+              onTruncated: () => {
+                truncated = true;
+              },
+            });
             if (!rows) throw new Error('invalid_snapshot');
             return {
               rows: rows.slice(0, feed.limit),
-              truncated: rows.length > feed.limit,
+              truncated: truncated || rows.length > feed.limit,
             };
           }),
         );
         const answered = feeds.filter((feed) => feed.status === 'fulfilled');
         if (!answered.length) throw new Error('upstream_unavailable');
+        const combined = answered.flatMap((feed) => feed.value.rows);
+        const rows = capStationsPerNetwork(
+          combined,
+          RADIATION_MAX_STATIONS_PER_NETWORK,
+        );
         return {
           id: net.id,
-          rows: answered.flatMap((feed) => feed.value.rows),
+          rows,
           partial: answered.length < feeds.length,
-          truncated: answered.some((feed) => feed.value.truncated),
+          truncated:
+            answered.some((feed) => feed.value.truncated) ||
+            combined.length > rows.length,
         };
       }
       const payload = await readJson(net.url, net.headers);
-      const rows = net.decode(payload, clock);
-      if (!rows) throw new Error('invalid_snapshot');
-      return { id: net.id, rows };
+      let truncated = false;
+      const decoded = net.decode(payload, clock, {
+        maxStations: RADIATION_MAX_STATIONS_PER_NETWORK,
+        onTruncated: () => {
+          truncated = true;
+        },
+      });
+      if (!decoded) throw new Error('invalid_snapshot');
+      // Spend the network's share here, not after the merge: a single upstream
+      // must not consume the whole snapshot budget before the others are seen.
+      const rows = capStationsPerNetwork(
+        decoded,
+        RADIATION_MAX_STATIONS_PER_NETWORK,
+      );
+      return {
+        id: net.id,
+        rows,
+        truncated: truncated || decoded.length > rows.length,
+      };
     }),
   );
 
@@ -1113,7 +1149,9 @@ export async function radiationResponse({
   const before = new Map();
   for (const station of merged)
     before.set(station.network, (before.get(station.network) || 0) + 1);
-  const stations = merged.slice(0, RADIATION_MAX_STATIONS);
+  // Each network was capped while acquired. The shared budget now takes
+  // turns across networks, so the first networks cannot spend it all.
+  const stations = selectStationsWithinBudget(merged, RADIATION_MAX_STATIONS);
   const counts = new Map();
   for (const station of stations)
     counts.set(station.network, (counts.get(station.network) || 0) + 1);

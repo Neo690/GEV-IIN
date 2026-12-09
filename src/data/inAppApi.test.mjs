@@ -716,6 +716,43 @@ function safecastRadiationPayload(count) {
   }));
 }
 
+function radmonRadiationPayload(count) {
+  return [
+    Array.from({ length: count }, (_, index) => `radmon-${index}`),
+    Array.from({ length: count }, (_, index) => `Radmon station ${index}`),
+    [],
+    [],
+    [],
+    [],
+    [],
+    Array.from({ length: count }, () => '20'),
+    Array.from({ length: count }, () => '0'),
+    [],
+    Array.from({ length: count }, (_, index) => 40 + index / 10_000),
+    Array.from({ length: count }, () => -3),
+    2,
+    Array.from({ length: count }, () => '0.0057'),
+    Math.floor(Date.parse('2026-12-08T11:00:00Z') / 1000),
+  ];
+}
+
+function wostrahlungRadiationPayload(region, count) {
+  const eu = region === 'eu';
+  return {
+    unit: 'µSv/h',
+    stations: Array.from({ length: count }, (_, index) => ({
+      id: `${region}-${index}`,
+      name: `${region.toUpperCase()} station ${index}`,
+      cc: eu ? 'FI' : 'US',
+      src: eu ? 'fi' : 'us',
+      lat: (eu ? 60 : 30) + index / 10_000,
+      lon: eu ? 24 : -100,
+      v: 0.05,
+      ts: '2026-12-08T11:20:00Z',
+    })),
+  };
+}
+
 test('radiationResponse aggregates public radiation networks and handles failures gracefully', async () => {
   const clock = Date.UTC(2026, 9, 25, 8, 0, 0);
   const bfsData = {
@@ -944,7 +981,7 @@ test('radiationResponse does not mark a network at exactly its share as capped',
   );
 });
 
-test('radiationResponse still enforces the global snapshot budget', async () => {
+test('radiationResponse keeps every source visible under the global budget', async () => {
   const clock = Date.parse('2026-12-08T12:00:00Z');
   const response = await radiationResponse({
     now: () => clock,
@@ -962,6 +999,20 @@ test('radiationResponse still enforces the global snapshot budget', async () => 
         return new Response(JSON.stringify(safecastRadiationPayload(1500)), {
           status: 200,
         });
+      if (decoded.includes('radmon.org'))
+        return new Response(JSON.stringify(radmonRadiationPayload(300)), {
+          status: 200,
+        });
+      if (decoded.includes('wostrahlung.de/api/eu'))
+        return new Response(
+          JSON.stringify(wostrahlungRadiationPayload('eu', 1200)),
+          { status: 200 },
+        );
+      if (decoded.includes('wostrahlung.de/api/us'))
+        return new Response(
+          JSON.stringify(wostrahlungRadiationPayload('us', 200)),
+          { status: 200 },
+        );
       return new Response('error', { status: 502 });
     },
   });
@@ -969,16 +1020,18 @@ test('radiationResponse still enforces the global snapshot budget', async () => 
 
   const byId = (id) => body.sources.find((s) => s.id === id);
   assert.equal(body.stations.length, 5000);
-  assert.equal(byId('bfs').count, MAX_STATIONS_PER_NETWORK);
+  for (const id of ['bfs', 'canada', 'safecast', 'radmon', 'wostrahlung'])
+    assert.ok(byId(id).count > 0, `${id} must stay visible`);
+  assert.equal(byId('bfs').count, 1175);
+  assert.equal(byId('canada').count, 1175);
+  assert.equal(byId('safecast').count, 1175);
+  assert.equal(byId('radmon').count, 300);
+  assert.equal(byId('wostrahlung').count, 1175);
   assert.equal(byId('bfs').truncated, true);
-  assert.equal(byId('canada').count, 2000);
-  assert.equal(byId('canada').truncated, undefined);
-  assert.equal(
-    byId('safecast').count,
-    1000,
-    'the shared budget ran out inside Safecast',
-  );
+  assert.equal(byId('canada').truncated, true);
   assert.equal(byId('safecast').truncated, true);
+  assert.equal(byId('radmon').truncated, undefined);
+  assert.equal(byId('wostrahlung').truncated, true);
 });
 
 test('the packaged shells relay the host the Wostrahlung feeds read', () => {
