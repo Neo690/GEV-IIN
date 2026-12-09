@@ -154,12 +154,19 @@ jobs:
             echo "::error::RENDER_API_KEY is not set; add it under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          body=$(curl -sS --fail-with-body -X POST \
+          code=$(curl -sS -o "$RUNNER_TEMP/deploy.json" -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $RENDER_API_KEY" \
             -H "Content-Type: application/json" \
             -d '{"clearCache":"do_not_clear"}' \
             "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys")
-          printf '%s\n' "$body"
+          echo "Render deploy POST -> $code"
+          cat "$RUNNER_TEMP/deploy.json" || true
+          echo
+          [ "$code" = "201" ] || [ "$code" = "202" ] || {
+            echo "::error::Render refused the deploy with HTTP $code"
+            exit 1
+          }
+          body=$(cat "$RUNNER_TEMP/deploy.json")
           deploy_id=$(printf '%s' "$body" | jq -r '.id // ""')
           case "$deploy_id" in
             dep-*) ;;
