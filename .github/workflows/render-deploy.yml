@@ -38,6 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      # The deploy must name a commit on main. A workflow_dispatch can run
+      # from another branch, so check main out explicitly.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
       # Server-only provider keys live in the Render service's Environment tab,
       # not in this repository or in the browser. Each one is kept in sync from
       # a repository secret of the same name: the proxies add them upstream, so
@@ -182,7 +189,7 @@ jobs:
             echo "::error::RENDER_API_KEY is not set; add it under Settings -> Secrets and variables -> Actions."
             exit 1
           fi
-          target_sha=$(git rev-parse origin/main)
+          target_sha=$(git rev-parse HEAD)
           code=$(curl -sS -o "$RUNNER_TEMP/deploy.json" -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $RENDER_API_KEY" \
             -H "Content-Type: application/json" \
