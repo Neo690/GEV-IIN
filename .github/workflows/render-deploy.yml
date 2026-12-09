@@ -15,7 +15,10 @@ name: Deploy to Render
 # queues the next one instead of leaving the service on an older commit.
 on:
   push:
-    branches: [android-shell]
+    # The service serves the same tree the signed APK is built from. Deploying
+    # android-shell kept production on an older server without /api/conflicts
+    # or /api/insider, while the phone app came from main.
+    branches: [main]
   workflow_dispatch:
 
 permissions:

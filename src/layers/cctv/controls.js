@@ -251,8 +251,11 @@ export function createControls({ state: layerState, services, parts, source }) {
     },
 
     /**
-     * Registers a callback that receives the full UI state on every change.
-     * The callback is invoked immediately with the current state.
+     * Registers a callback that receives the UI state on semantic changes. The
+     * callback is invoked immediately with the current state. During a geometry
+     * drain, progress publications carry `loadingOnly: true` and reuse the last
+     * full camera list; callers that need a fresh snapshot can call
+     * `getUIState()`.
      * @param {Function} callback - Listener function receiving the UI state object.
      * @returns {Function} Unsubscribe function.
      */

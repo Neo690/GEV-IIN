@@ -197,10 +197,40 @@ export function createPresentation({
   }
 
   /**
+   * Lightweight camera-picker/search row. The panel only needs id, city and
+   * name; the unsaved-work guard needs calDirty. Building the full public state
+   * for every camera (URLs, intrinsic copies, calibration normalisation) on
+   * every publication was a large avoidable main-thread cost at 4,000 cameras.
+   * The selected camera still gets the full state in `activeCamera`.
+   * @param {Object} record Camera record.
+   * @param {string|null} activeId Active camera id.
+   * @returns {{id:string,name:string,city:string,active:boolean,calDirty:boolean}}
+   */
+
+  function getCameraSummary(record, activeId) {
+    const camera = record.camera;
+    return {
+      id: camera.id,
+      name: camera.name,
+      city: camera.city,
+      active: camera.id === activeId,
+      calDirty: !!record.calDirty,
+    };
+  }
+
+  /**
    * Assembles the full UI state payload containing layer toggles, camera list,
    * active camera details, summary text, and error state.
    * @returns {Object} Complete UI state for subscribers.
    */
+
+  function loadingState() {
+    return {
+      active: layerState._geoLoading,
+      loaded: Math.min(layerState._geoLoadDone, layerState._geoLoadTotal),
+      total: layerState._geoLoadTotal,
+    };
+  }
 
   function uiState() {
     const active = parts.selection.getActiveRecord();
@@ -218,11 +248,7 @@ export function createPresentation({
       count: layerState._count,
       lastUpdate: layerState._lastUpdate,
       error: layerState._lastError,
-      loading: {
-        active: layerState._geoLoading,
-        loaded: Math.min(layerState._geoLoadDone, layerState._geoLoadTotal),
-        total: layerState._geoLoadTotal,
-      },
+      loading: loadingState(),
       // Ambient card tier telemetry (QA harnesses assert the fetch pacing —
       // minFrameFetchSpacingMs reads together with fetchMode: cold-fill bursts
       // legitimately reach ~250 ms, steady state stays >=1000 ms).
@@ -239,17 +265,16 @@ export function createPresentation({
       activeCameraId: activeId,
       activeCamera: active ? getPublicCameraState(active, activeId) : null,
       cameras: layerState._records.map((record) =>
-        getPublicCameraState(record, activeId),
+        getCameraSummary(record, activeId),
       ),
       summary: buildSummaryText(),
     };
     return payload;
   }
 
-  /** Dispatches the current UI state to all registered subscriber callbacks. */
+  /** Dispatches one payload to all registered subscriber callbacks. */
 
-  function notifyListeners() {
-    const payload = uiState();
+  function dispatch(payload) {
     for (const callback of layerState._listeners) {
       try {
         callback(payload);
@@ -257,6 +282,37 @@ export function createPresentation({
         console.warn('[Data:CCTV] listener error:', error);
       }
     }
+  }
+
+  /**
+   * Publishes a full UI state and remembers it for later progress-only ticks.
+   */
+
+  function notifyListeners() {
+    const payload = uiState();
+    layerState._lastUiState = payload;
+    dispatch(payload);
+  }
+
+  /**
+   * Publishes only the geometry-load counters during the staggered drain. The
+   * camera array, summary, and active details are reused from the last full
+   * snapshot. Rebuilding the 4,000-camera payload at the drain's progress
+   * cadence was a large main-thread cost that made the WebView feel dead.
+   */
+
+  function notifyLoadingProgress() {
+    const base = layerState._lastUiState;
+    if (!base) {
+      notifyListeners();
+      return;
+    }
+    dispatch({
+      ...base,
+      enabled: layerState._enabled,
+      loading: loadingState(),
+      loadingOnly: true,
+    });
   }
 
   /**
@@ -273,9 +329,11 @@ export function createPresentation({
   }
   return {
     buildSummaryText,
+    getCameraSummary,
     getPublicCameraState,
     uiState,
     notifyListeners,
+    notifyLoadingProgress,
     notifyListenersThrottled,
   };
 }

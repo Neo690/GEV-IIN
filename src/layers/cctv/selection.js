@@ -141,6 +141,10 @@ export function createSelection({
     void parts.ground.resolveFootprintGround(record);
     record.activationDone = true;
     parts.rendering.refreshCoverageStyles();
+    // The active camera's coverage cohort may be outside the enable-time
+    // foreground scope (e.g. a camera selected in another city). Queue them so
+    // their wireframes are built on refined ground, not a catalog prior.
+    parts.geometryQueue.enqueueActiveCoverageGeometry();
     // The newly active camera leaves the ambient ring (its monitor plane takes
     // over); the freed slot re-fills on this same pass.
     parts.cards.refreshAmbientCards();

@@ -89,6 +89,8 @@ export function createCctvLayer({ services, source }) {
       prioritizeActiveCctvGeometryRecord:
         parts.geometryQueue.prioritizeActiveCctvGeometryRecord,
       processGeometryBatch: parts.geometryQueue.processGeometryBatch,
+      selectForegroundCctvGeometryRecords:
+        parts.geometryQueue.selectForegroundCctvGeometryRecords,
       hideCctvRecordVisuals: parts.rendering.hideCctvRecordVisuals,
       refreshCoverageStyles: parts.rendering.refreshCoverageStyles,
       clearProbeClampOnDeactivation:

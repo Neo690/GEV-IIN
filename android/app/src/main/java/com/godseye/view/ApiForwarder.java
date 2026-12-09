@@ -37,6 +37,15 @@ final class ApiForwarder {
   private static final String API_PREFIX = "/api/";
   private static final int CONNECT_TIMEOUT_MS = 8000;
   private static final int READ_TIMEOUT_MS = 15000;
+  // The CCTV catalog's cold load fans out to every provider pack; Tarktee's
+  // DATEX feed alone has a 30 s budget. The generic 15 s read limit cut that
+  // first request off and left the layer on its 18-camera seed fallback. Only
+  // the catalog route gets the longer budget; frames and other API calls keep
+  // the short one.
+  private static final int CCTV_SOURCES_READ_TIMEOUT_MS = 45000;
+  // The Overpass proxy may wait up to its 25 s query timeout before it answers;
+  // the generic 15 s POST limit cut every OSM Places query off first.
+  private static final int OVERPASS_READ_TIMEOUT_MS = 40000;
 
   /** Browser context that describes the WebView, not the server call. */
   private static final String[] DROPPED_REQUEST_HEADERS = {
@@ -91,7 +100,8 @@ final class ApiForwarder {
         501,
         "Not Implemented",
         "The standalone shell can only replay GET requests; " + method +
-          " " + request.getUrl().getPath() + " needs the project's own server."
+          " " + request.getUrl().getPath() + " needs the project's own server.",
+        false
       );
     }
 
@@ -104,7 +114,7 @@ final class ApiForwarder {
       connection.setRequestMethod(method);
       connection.setInstanceFollowRedirects(true);
       connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      connection.setReadTimeout(READ_TIMEOUT_MS);
+      connection.setReadTimeout(readTimeoutFor(request.getUrl().getPath()));
       connection.setRequestProperty("Accept-Encoding", "identity");
       copyRequestHeaders(request.getRequestHeaders(), connection);
 
@@ -129,7 +139,8 @@ final class ApiForwarder {
       return error(
         502,
         "Bad Gateway",
-        "Could not reach the data server at " + base + " (" + failure.getClass().getSimpleName() + ")."
+        "Could not reach the data server at " + base + " (" + failure.getClass().getSimpleName() + ").",
+        true
       );
     }
   }
@@ -150,7 +161,7 @@ final class ApiForwarder {
       connection.setRequestMethod("POST");
       connection.setInstanceFollowRedirects(true);
       connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-      connection.setReadTimeout(READ_TIMEOUT_MS);
+      connection.setReadTimeout(readTimeoutFor(cleanPath.split("\\?", 2)[0]));
       connection.setDoOutput(true);
       connection.setRequestProperty("Content-Type", "application/json");
       connection.setRequestProperty("Accept", "application/json");
@@ -193,7 +204,7 @@ final class ApiForwarder {
       return res.toString();
     } catch (Exception failure) {
       Log.w(TAG, "API POST forward failed for " + target + ": " + failure.getMessage());
-      return "{\"status\":502,\"error\":\"upstream_failure\",\"detail\":" + quote(failure.getMessage()) + "}";
+      return "{\"status\":502,\"error\":\"upstream_failure\",\"dataServer\":true,\"detail\":" + quote(failure.getMessage()) + "}";
     } finally {
       if (connection != null) connection.disconnect();
     }
@@ -221,6 +232,13 @@ final class ApiForwarder {
         Log.d(TAG, "Skipped request header " + name);
       }
     }
+  }
+
+  /** Slow proxy routes get a longer budget than the generic replay. */
+  private static int readTimeoutFor(String path) {
+    if ("/api/cctv/sources".equals(path)) return CCTV_SOURCES_READ_TIMEOUT_MS;
+    if ("/api/overpass".equals(path)) return OVERPASS_READ_TIMEOUT_MS;
+    return READ_TIMEOUT_MS;
   }
 
   private static Map<String, String> responseHeaders(HttpURLConnection connection) {
@@ -253,10 +271,16 @@ final class ApiForwarder {
       mime.equals("image/svg+xml");
   }
 
-  private static WebResourceResponse error(int status, String reason, String message) {
+  private static WebResourceResponse error(
+    int status,
+    String reason,
+    String message,
+    boolean dataServerFailure
+  ) {
     Map<String, String> headers = new HashMap<>();
     headers.put("Content-Type", "application/json");
     headers.put("Cache-Control", "no-store");
+    if (dataServerFailure) headers.put("X-GEV-Data-Server", "unavailable");
     String json = "{\"error\":" + quote(message) + "}";
     return new WebResourceResponse(
       "application/json",
