@@ -33,7 +33,6 @@ import {
   normalizeSafecastSnapshot,
   normalizeSpaceReadings,
   normalizeWostrahlungSnapshot,
-  selectStationsWithinBudget,
 } from '../layers/radiation/records.js';
 import {
   geomagneticLevel,
@@ -1149,9 +1148,9 @@ export async function radiationResponse({
   const before = new Map();
   for (const station of merged)
     before.set(station.network, (before.get(station.network) || 0) + 1);
-  // Each network was capped while acquired. The shared budget now takes
-  // turns across networks, so the first networks cannot spend it all.
-  const stations = selectStationsWithinBudget(merged, RADIATION_MAX_STATIONS);
+  // Each network was capped while acquired; the shared budget still fills
+  // in the order the networks answered.
+  const stations = merged.slice(0, RADIATION_MAX_STATIONS);
   const counts = new Map();
   for (const station of stations)
     counts.set(station.network, (counts.get(station.network) || 0) + 1);
