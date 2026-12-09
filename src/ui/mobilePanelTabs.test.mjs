@@ -181,6 +181,20 @@ test('the windows are behind a closed control, not laid over the map', () => {
     css,
     /#top-center-actions\.panel-tabs-open\s*\{\s*z-index:\s*260;/,
   );
+  // ...and it has to escape the row's own clipped overflow; otherwise the
+  // visible list is only 34 px tall and every tap falls through to the map.
+  assert.match(
+    css,
+    /#top-center-actions\.panel-tabs-open\s*\{[^}]*overflow:\s*visible;/,
+  );
+  // The action row shrinks and moves left as its controls hide. A fixed
+  // right edge keeps the 240px list inside the viewport at 320px and 360px;
+  // centering it on the tab put 29px off the left edge at 320px.
+  const menuRule = css.match(/\.gev-panel-tabs-menu\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(menuRule, /position:\s*fixed;/);
+  assert.match(menuRule, /right:\s*12px;/);
+  assert.match(menuRule, /left:\s*auto;/);
+  assert.match(menuRule, /transform:\s*none;/);
 });
 
 test('the toggle rides the globe action row when there is one', () => {
