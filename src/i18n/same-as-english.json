@@ -100,6 +100,7 @@
     "Trance",
     "USB {rate} msg/s",
     "VCAM",
+    "VIIRS NOAA-21",
     "VISUAL",
     "VS",
     "WHOT/BHOT",
@@ -164,7 +165,8 @@
     "iOS",
     "{title} · {when}",
     "Overpass Turbo",
-    "VCAM"
+    "VCAM",
+    "VIIRS NOAA-21"
   ],
   "zh-CN": [
     "1090 MHz",
@@ -206,6 +208,7 @@
     "Trance",
     "USB {rate} msg/s",
     "VCAM",
+    "VIIRS NOAA-21",
     "WHOT/BHOT",
     "Windows",
     "dB",
@@ -389,6 +392,7 @@
     "Trance",
     "USB {rate} msg/s",
     "VCAM",
+    "VIIRS NOAA-21",
     "V/S {rate} FPM",
     "VISUAL PRESETS",
     "VOLUME",
@@ -489,6 +493,7 @@
     "Tokyo",
     "USB {rate} msg/s",
     "VCAM",
+    "VIIRS NOAA-21",
     "VISUAL PRESETS",
     "VS",
     "WHOT/BHOT",

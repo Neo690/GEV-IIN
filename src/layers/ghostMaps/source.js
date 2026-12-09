@@ -7,6 +7,7 @@ import { GHOSTMAPS_MAX_FILE_BYTES } from './catalog.js';
 // A portable export (package.json): no i18n here. Failures stay English data;
 // the Layers panel shows them translated.
 const msg = (text) => text;
+const FILE_HTTP_ERROR = msg('GhostMaps file unavailable (HTTP {status})');
 
 /**
  * Same-origin GhostMaps source: the catalog, one product's KMZ bytes, and a
@@ -38,8 +39,14 @@ export function createGhostMapsSource({
         `/api/ghostmaps/file/${encodeURIComponent(id)}?v=${encodeURIComponent(version)}`,
         { signal },
       );
-      if (!response.ok)
-        throw new Error(`GhostMaps file unavailable (HTTP ${response.status})`);
+      if (!response.ok) {
+        const error = new Error(
+          `GhostMaps file unavailable (HTTP ${response.status})`,
+        );
+        error.template = FILE_HTTP_ERROR;
+        error.values = { status: response.status };
+        throw error;
+      }
       return readResponseBytesCapped(
         response,
         GHOSTMAPS_MAX_FILE_BYTES,

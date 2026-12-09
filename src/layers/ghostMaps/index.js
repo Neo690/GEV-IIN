@@ -189,7 +189,7 @@ export function createGhostMapsLayer({
   const _loaded = new Map();
   /** productId → in-flight version */
   const _loading = new Map();
-  /** productId → error text */
+  /** productId → { text, template, values } */
   const _failed = new Map();
 
   const notifyRow = () => _rowListener?.();
@@ -389,12 +389,11 @@ export function createGhostMapsLayer({
         } catch (error) {
           if (signal.aborted) return;
           console.warn(`[Data:GhostMaps] ${product.id}:`, error);
-          _failed.set(
-            product.id,
-            error?.template ||
-              error?.message ||
-              msg('GhostMaps file could not be read'),
-          );
+          _failed.set(product.id, {
+            text: error?.message || msg('GhostMaps file could not be read'),
+            template: error?.template,
+            values: error?.values,
+          });
         } finally {
           _loading.delete(product.id);
           notifyRow();
@@ -691,7 +690,7 @@ export function createGhostMapsLayer({
                     },
                   )
                 : null,
-              failed ? t(failed) : null,
+              failed ? t(failed.template || failed.text, failed.values) : null,
             ]
               .filter(Boolean)
               .join(' · '),
@@ -715,7 +714,7 @@ export function createGhostMapsLayer({
         checkedAt: _catalog?.checkedAt || null,
         stream: _stream,
         loading: _loading.size > 0,
-        error: _lastError || [..._failed.values()][0] || null,
+        error: _lastError || [..._failed.values()][0]?.text || null,
         fallback: false,
       };
     },
