@@ -23,9 +23,11 @@ export const INSIDER_ROUTE = '/api/insider';
 export const INSIDER_TIMEOUT_MS = 15_000;
 export const INSIDER_MAX_BYTES = 4 * 1024 * 1024;
 export const INSIDER_CACHE_MS = 5 * 60 * 1000;
-export const INSIDER_COUNT = MAX_INSIDER_FILINGS;
+// EDGAR's browse-edgar endpoint accepts at most 100 rows per request; a
+// larger count is answered with HTTP 400, not a truncated feed.
+export const INSIDER_COUNT = 100;
 export const DEFAULT_EDGAR_USER_AGENT =
-  'gods-eye-view/0.3 (set SEC_EDGAR_USER_AGENT with a contact address)';
+  'GEV-IIN/0.3 (+https://github.com/Neo690/GEV-IIN)';
 
 export function buildInsiderUrl({ count = INSIDER_COUNT } = {}) {
   const params = new URLSearchParams({
@@ -34,7 +36,7 @@ export function buildInsiderUrl({ count = INSIDER_COUNT } = {}) {
     company: '',
     dateb: '',
     owner: 'include',
-    count: String(Math.min(Math.max(count, 1), 400)),
+    count: String(Math.min(Math.max(count, 1), INSIDER_COUNT)),
     output: 'atom',
   });
   return `https://www.sec.gov/cgi-bin/browse-edgar?${params.toString()}`;

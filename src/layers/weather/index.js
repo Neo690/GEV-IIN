@@ -124,14 +124,16 @@ export function createWeatherLayer({
   const observationDelayed = () =>
     manifest?.latest &&
     Date.now() - Date.parse(manifest.latest) >
-      // Both cloud products are NOAA satellite mosaics: their own panel text
-      // says 2–3 h delayed, so a 20 min radar/lightning budget marked a normal
-      // regional frame stale. Only radar and lightning are near-real-time.
-      (product === 'clouds' || product === 'clouds-regional'
+      // Global clouds are a 2–3 h mosaic. Regional clouds update every five
+      // minutes, so their 30-minute gap is the honest ceiling; radar and
+      // lightning are near-real-time.
+      (product === 'clouds'
         ? 240
-        : lightning
-          ? 45
-          : 20) *
+        : product === 'clouds-regional'
+          ? 30
+          : lightning
+            ? 45
+            : 20) *
         60_000;
   const stop = () => {
     if (clock) return;

@@ -2,19 +2,11 @@ import { GUIDANCE_STATUSES } from '../loadingFeedback.js';
 
 /**
  * Whether a layer's `loading` field says a read is in flight.
- *
- * Most layers use a boolean. CCTV publishes the geometry-drain progress as
- * `{ active, loaded, total }`, and an inactive object is still a truthy value;
- * reading it as a permanent load left that layer on CHARGEMENT forever.
  * @param {object|null} stats Layer getStats() result.
  * @returns {boolean}
  */
 export function isLayerLoading(stats = {}) {
-  const loading = stats?.loading;
-  if (loading === true) return true;
-  return Boolean(
-    loading && typeof loading === 'object' && loading.active === true,
-  );
+  return stats?.loading === true;
 }
 
 /**
