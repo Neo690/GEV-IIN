@@ -68,6 +68,8 @@ struct LiveApi {
     // (src/data/transitFeeds.js). The page decodes the protobuf itself.
     "cdn.mbta.com",
     "data.texas.gov",
+    // CapMetro's Texas Socrata file redirects to this signed blob host.
+    "sa-core-blob-storage-us-east-1-fedramp-prod.s3-fips.us-east-1.amazonaws.com",
     "svc.metrotransit.org",
     "realtime.hsl.fi",
     "gtfs.ovapi.nl",
@@ -755,7 +757,8 @@ struct LiveApi {
     )
   }
 
-  /// Read one allowlisted host, following a few redirects that stay on it.
+  /// Read one allowlisted host, following a few redirects that stay on the
+  /// allowlist (Texas Socrata sends CapMetro to its signed S3 blob host).
   private static func readUpstream(_ target: URL) async throws -> Data {
     guard target.scheme?.lowercased() == "https",
       let host = target.host?.lowercased(),
@@ -780,7 +783,6 @@ struct LiveApi {
           let next = URL(string: location, relativeTo: current)?.absoluteURL,
           next.scheme?.lowercased() == "https",
           let nextHost = next.host?.lowercased(),
-          nextHost == host,
           upstreamHostAllowed(nextHost)
         else { throw LiveApiError.refusedRedirect }
         current = next
