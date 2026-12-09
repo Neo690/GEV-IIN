@@ -52,6 +52,15 @@ export const GEO_LOAD_BATCH_SIZE = 4;
 
 export const GEO_LOAD_BATCH_DELAY_MS = 120;
 
+// Enabling CCTV refines geometry only around the active camera. The catalog can
+// hold thousands of cameras; loading every one of them took minutes and kept
+// the main thread busy with progress renders. Idle cameras keep their catalog
+// positions and refine on demand when they are selected or become coverage
+// neighbours. This budget covers the active camera, its coverage cohort, and
+// the ambient-card ring.
+
+export const GEO_LOAD_FOREGROUND_LIMIT = 48;
+
 export const GEO_TRACKING_BATCH_SIZE = 2;
 
 export const GEO_TRACKING_BATCH_DELAY_MS = 250;
@@ -123,10 +132,12 @@ export const PROBE_MIN_RANGE_M = 12;
 
 // Bounded wait for the enable-time ground-prior batch: warm proxy disk cache
 // resolves in milliseconds; a cold/slow upstream must never hang layer init,
-// so past this budget init proceeds on catalog fallbacks and the batch applies
-// post-hoc (applyLateGroundPriors) when it lands.
+// so past this short budget init proceeds on catalog fallbacks and the batch
+// applies post-hoc (applyLateGroundPriors) to the active foreground cohort
+// when it lands. The old 8 s budget made the first CCTV activation feel like a
+// frozen WebView before the geometry queue had even started.
 
-export const GROUND_PRIOR_INIT_WAIT_MS = 8000;
+export const GROUND_PRIOR_INIT_WAIT_MS = 1500;
 
 /** Default calibration offsets — all zeroed, range scale 1x. */
 

@@ -36,6 +36,7 @@ export function createLifecycle({
     layerState._lastUpdate = null;
     layerState._lastHealthSyncAt = 0;
     layerState._lastError = null;
+    layerState._lastUiState = null;
     layerState._lastFocusStyleAt = 0;
     layerState._activeFocusStyleCount = 0;
     // FIX ①/③: the discovered tileset handle is scene-scoped — drop it so a fresh
@@ -126,7 +127,16 @@ export function createLifecycle({
       ]);
       sourceAbort.signal.throwIfAborted();
 
+      // Build records in bounded chunks. A 4,000-camera catalog used to run
+      // this whole loop in one task; on a phone that is a visible input stall
+      // before the geometry queue can even start. Yielding every 256 records
+      // keeps the WebView able to paint and answer while the layer activates.
+      const INIT_RECORD_CHUNK = 256;
       for (let i = 0; i < catalog.length; i++) {
+        if (i > 0 && i % INIT_RECORD_CHUNK === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          sourceAbort.signal.throwIfAborted();
+        }
         const camera = catalog[i];
         // Ellipsoidal ground prior (or null while the batch is still in
         // flight). Geometry falls back to the catalog value only until the

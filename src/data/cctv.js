@@ -45,6 +45,8 @@ export const processCctvGeometryDrainBatch =
 export const prioritizeActiveCctvGeometryRecord =
   layer.prioritizeActiveCctvGeometryRecord;
 export const processGeometryBatch = layer.processGeometryBatch;
+export const selectForegroundCctvGeometryRecords =
+  layer.selectForegroundCctvGeometryRecords;
 export const hideCctvRecordVisuals = layer.hideCctvRecordVisuals;
 export const refreshCoverageStyles = layer.refreshCoverageStyles;
 export const clearProbeClampOnDeactivation =

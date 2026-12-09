@@ -64,6 +64,11 @@ export function createState({ services }) {
 
   layerState._listeners = new Set();
 
+  // Last full UI publication. Geometry-progress ticks re-use its camera array
+  // instead of rebuilding 4,000 public camera objects three times a second.
+
+  layerState._lastUiState = null;
+
   layerState._projectionRaf = 0;
 
   layerState._removeFocusAppearListener = null;
@@ -87,6 +92,12 @@ export function createState({ services }) {
   layerState._geoLoadTotal = 0;
 
   layerState._geoLoadDone = 0;
+
+  // IDs in the current enable-time foreground scope. The tiles-ready
+  // completion pass and a late ground-prior batch must never expand this back
+  // to the full catalog.
+
+  layerState._geoLoadScopeIds = new Set();
 
   layerState._geoProgressNotifier = null;
 

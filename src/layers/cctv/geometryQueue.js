@@ -6,6 +6,7 @@ import {
   GEO_TRACKING_BATCH_DELAY_MS,
   GEO_LOAD_BATCH_SIZE,
   GEO_LOAD_BATCH_DELAY_MS,
+  GEO_LOAD_FOREGROUND_LIMIT,
 } from './policy.js';
 
 export function createGeometryQueue({
@@ -31,6 +32,7 @@ export function createGeometryQueue({
       layerState._geoLoading = false;
       layerState._geoLoadTotal = 0;
       layerState._geoLoadDone = 0;
+      layerState._geoLoadScopeIds.clear();
     }
   }
 
@@ -276,34 +278,41 @@ export function createGeometryQueue({
     }
     if (!layerState._geoQueueTimer && layerState._geoQueue.length) {
       layerState._geoProgressNotifier = createGeometryProgressNotifier(
-        parts.presentation.notifyListeners,
+        parts.presentation.notifyLoadingProgress,
       );
       layerState._geoQueueTimer = setTimeout(processGeometryBatch, 0);
     }
   }
 
   /**
-   * Starts the initial staggered load: orders all records active-camera-first,
-   * then by distance from the current viewer position (nearest first, so
-   * cameras likely in view refine before off-screen ones), and exposes
-   * loaded/total progress through uiState()/getStats() while running.
+   * Selects the bounded enable-time foreground cohort: the active camera
+   * first, then the nearest cameras around it. When no camera is active (for
+   * example a layer with only a viewer), the viewer position is the anchor.
+   * Off-screen catalog entries are deliberately excluded; they refine when
+   * they are selected or enter the active coverage cohort.
+   *
+   * @param {Object[]} records Catalog records.
+   * @param {Object|null} active Active record, if any.
+   * @param {number} refLat Fallback reference latitude.
+   * @param {number} refLon Fallback reference longitude.
+   * @param {number} [limit] Maximum included records.
+   * @returns {Object[]} Foreground records, active first.
    */
 
-  function startGeometryLoadQueue() {
-    stopGeometryLoadQueue();
-    // Fresh drain → fresh one-shot completion pass: re-arm the tiles-ready
-    // latch so update() can complete any records this drain leaves unresolved.
-    layerState._tilesReadyReenqueued = false;
-    if (!layerState._records.length) return;
-    const active = parts.selection.getActiveRecord();
-    const carto = layerState._viewer?.camera?.positionCartographic;
-    const refLat = carto
-      ? Cesium.Math.toDegrees(carto.latitude)
-      : (active?.camera.lat ?? 0);
-    const refLon = carto
-      ? Cesium.Math.toDegrees(carto.longitude)
-      : (active?.camera.lon ?? 0);
-    const pending = layerState._records
+  function selectForegroundCctvGeometryRecords(
+    records,
+    active,
+    refLat,
+    refLon,
+    limit = GEO_LOAD_FOREGROUND_LIMIT,
+  ) {
+    const max = Number.isFinite(limit)
+      ? Math.max(0, Math.floor(limit))
+      : GEO_LOAD_FOREGROUND_LIMIT;
+    if (!Array.isArray(records) || max === 0) return [];
+    const scope = active && records.includes(active) ? [active] : [];
+    if (scope.length >= max) return scope;
+    const pending = records
       .filter((record) => record !== active)
       .map((record) => ({
         record,
@@ -315,17 +324,93 @@ export function createGeometryQueue({
         ),
       }))
       .sort((a, b) => a.distKm - b.distKm)
+      .slice(0, max - scope.length)
       .map((entry) => entry.record);
-    layerState._geoQueue = active ? [active, ...pending] : pending;
+    return [...scope, ...pending];
+  }
+
+  /**
+   * Whether a record belongs to the current enable-time foreground scope.
+   * Used to keep the one-shot tiles-ready pass and late ground-prior updates
+   * bounded to the same cohort. The scope survives drain completion until the
+   * next enable/disable so those late events cannot fan back out to the full
+   * catalog.
+   *
+   * @param {Object} record Catalog record.
+   * @returns {boolean}
+   */
+
+  function isInGeometryLoadScope(record) {
+    return Boolean(
+      record && layerState._geoLoadScopeIds.has(record.camera?.id),
+    );
+  }
+
+  /**
+   * Adds the active camera's coverage cohort to the geometry queue. Selecting a
+   * camera outside the original foreground scope used to materialise its 14
+   * neighbours from catalog priors without ever refining their ground; they now
+   * join the same bounded queue and the persistent scope.
+   */
+
+  function enqueueActiveCoverageGeometry() {
+    if (!layerState._enabled) return;
+    const active = parts.selection.getActiveRecord();
+    if (!active) return;
+    const visibleIds = parts.geometry.buildCoverageVisibleSet(active);
+    if (!visibleIds.size) return;
+    const records = [];
+    for (const record of layerState._records) {
+      if (!visibleIds.has(record.camera.id)) continue;
+      records.push(record);
+      layerState._geoLoadScopeIds.add(record.camera.id);
+    }
+    if (records.length) enqueueGeometryRefresh(records);
+  }
+
+  /**
+   * Starts the initial staggered load over a bounded foreground cohort. The
+   * catalog used to queue all 4,000 records, which took over four minutes and
+   * produced a progress render of every camera three times per second. The
+   * active camera and its nearest neighbours are all the enable-time coverage
+   * and projection paths need; other records refine lazily.
+   */
+
+  function startGeometryLoadQueue() {
+    stopGeometryLoadQueue();
+    // Fresh drain → fresh one-shot completion pass: re-arm the tiles-ready
+    // latch so update() can complete any records this drain leaves unresolved.
+    layerState._tilesReadyReenqueued = false;
+    if (!layerState._records.length) return;
+    const active = parts.selection.getActiveRecord();
+    const carto = layerState._viewer?.camera?.positionCartographic;
+    const refLat =
+      active?.camera.lat ?? (carto ? Cesium.Math.toDegrees(carto.latitude) : 0);
+    const refLon =
+      active?.camera.lon ??
+      (carto ? Cesium.Math.toDegrees(carto.longitude) : 0);
+    layerState._geoQueue = selectForegroundCctvGeometryRecords(
+      layerState._records,
+      active,
+      refLat,
+      refLon,
+    );
+    layerState._geoLoadScopeIds = new Set(
+      layerState._geoQueue.map((record) => record.camera.id),
+    );
     layerState._geoLoadTotal = layerState._geoQueue.length;
     layerState._geoLoadDone = 0;
-    layerState._geoLoading = true;
+    layerState._geoLoading = layerState._geoQueue.length > 0;
     layerState._geoProgressNotifier = createGeometryProgressNotifier(
-      parts.presentation.notifyListeners,
+      parts.presentation.notifyLoadingProgress,
     );
-    layerState._geoQueueTimer = setTimeout(processGeometryBatch, 0);
+    if (layerState._geoQueue.length) {
+      layerState._geoQueueTimer = setTimeout(processGeometryBatch, 0);
+    }
   }
   return {
+    selectForegroundCctvGeometryRecords,
+    isInGeometryLoadScope,
     stopGeometryLoadQueue,
     createGeometryProgressNotifier,
     processCctvGeometryQueueBatch,
@@ -334,6 +419,7 @@ export function createGeometryQueue({
     prioritizeActiveCctvGeometryRecord,
     processGeometryBatch,
     enqueueGeometryRefresh,
+    enqueueActiveCoverageGeometry,
     startGeometryLoadQueue,
   };
 }

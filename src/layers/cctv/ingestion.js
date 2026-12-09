@@ -32,8 +32,14 @@ export function createIngestion({
         // projectionTilesReady() is false while a (hidden) Google tileset
         // exists, so this latch effectively fires for the google-3d regime —
         // terrain-globe records resolve from the prior in their drain pass.
+        // Keep the one-shot completion pass inside the same bounded
+        // foreground cohort as the enable-time drain. A full-catalog filter
+        // here would silently re-queue thousands of off-screen cameras after
+        // the drain appeared to finish.
         const unresolved = layerState._records.filter(
-          (record) => !parts.ground.isGroundResolved(record),
+          (record) =>
+            !parts.ground.isGroundResolved(record) &&
+            parts.geometryQueue.isInGeometryLoadScope(record),
         );
         if (unresolved.length)
           parts.geometryQueue.enqueueGeometryRefresh(unresolved);

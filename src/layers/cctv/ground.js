@@ -1,3 +1,4 @@
+import * as Cesium from 'cesium';
 import {
   SUPPORT_KEYS,
   planeSupportPoints,
@@ -195,8 +196,24 @@ export function createGround({ state: layerState, services, parts, source }) {
    * @param {Array<{ellipsoid:number, source:string}>} priors - Aligned by index.
    */
 
+  /** Keeps an off-scope billboard on its catalog/prior height without paying
+   * for a full frustum rebuild. */
+  function syncBillboardToGround(record, groundAltM) {
+    if (!record?.camera || !record.billboard) return;
+    const altitude = groundAltM + record.camera.mountHeightM;
+    record.camera.absoluteHeightM = altitude;
+    const position = Cesium.Cartesian3.fromDegrees(
+      record.camera.lon,
+      record.camera.lat,
+      altitude,
+    );
+    record.position = position;
+    record.billboard.position = position;
+  }
+
   function applyLateGroundPriors(records, priors) {
     if (!Array.isArray(records) || !Array.isArray(priors)) return;
+    const activeId = layerState._activeCameraId;
     let applied = 0;
     for (let i = 0; i < records.length && i < priors.length; i++) {
       const record = records[i];
@@ -211,6 +228,20 @@ export function createGround({ state: layerState, services, parts, source }) {
       if (!record.frustumPositions) {
         record.camera.absoluteHeightM =
           prior.ellipsoid + record.camera.mountHeightM;
+      }
+      // A late prior used to rewrite geometry for the whole catalog in one
+      // synchronous loop. On a 4,000-camera pack that blocked the WebView for
+      // seconds. Only the active camera, the enable-time foreground cohort,
+      // and records with visible coverage/projection geometry need an
+      // immediate rebuild; the rest keep the prior and refine on activation.
+      if (
+        record.camera.id !== activeId &&
+        !parts.geometryQueue.isInGeometryLoadScope(record) &&
+        !record.projection &&
+        !record.coverageEntities?.length
+      ) {
+        syncBillboardToGround(record, prior.ellipsoid);
+        continue;
       }
       const regime = currentSurfaceRegime();
       if (regime === 'terrain-globe') {
@@ -248,12 +279,26 @@ export function createGround({ state: layerState, services, parts, source }) {
     const regime = currentSurfaceRegime();
     if (regime === layerState._lastAppliedRegime) return;
     layerState._lastAppliedRegime = regime;
+    const activeId = layerState._activeCameraId;
 
     for (const record of layerState._records) {
       if (regime === 'terrain-globe') {
         // Prior IS the resolution — latch it (zero scene queries).
         record.groundSamples['terrain-globe'] = groundPriorAltFor(record);
         record.groundResolved['terrain-globe'] = true;
+      }
+      // Rewriting all 4,000 records synchronously here froze the WebView on a
+      // map-stack switch. Off-screen records do not need their entities
+      // rewritten; they pick up the new regime when they are activated or
+      // enter the active coverage cohort.
+      if (
+        record.camera.id !== activeId &&
+        !parts.geometryQueue.isInGeometryLoadScope(record) &&
+        !record.projection &&
+        !record.coverageEntities?.length
+      ) {
+        syncBillboardToGround(record, groundAltFor(record, regime));
+        continue;
       }
       const ground = groundAltFor(record, regime);
       // Skip the entity rewrite when the applied ground already matches (e.g.
@@ -282,7 +327,7 @@ export function createGround({ state: layerState, services, parts, source }) {
     }
     // The active camera may have just lost its shipped footprint (globe
     // regime) — resolve its DEM footprint for the new surface.
-    const active = layerState._recordById.get(layerState._activeCameraId);
+    const active = layerState._recordById.get(activeId);
     if (active) void resolveFootprintGround(active);
     parts.presentation.notifyListeners();
   }
