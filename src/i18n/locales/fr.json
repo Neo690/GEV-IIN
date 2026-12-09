@@ -1006,6 +1006,7 @@
   "MORE DETAIL · 30 m": "PLUS DE DÉTAIL · 30 m",
   "Sentinel-2 and Landsat via HLS, 30 m, every 2–6 days": "Sentinel-2 et Landsat via HLS, 30 m, tous les 2–6 jours",
   "DAILY OVERVIEW · 250 m": "VUE QUOTIDIENNE · 250 m",
+  "VIIRS NOAA-21": "VIIRS NOAA-21",
   "VIIRS daily mosaic, 250 m, follows broad changes; little detail under 25 km": "Mosaïque quotidienne VIIRS, 250 m, suit les changements globaux ; peu de détail sous 25 km",
   "Sentinel-2": "Sentinel-2",
   "Sentinel-2 via HLS": "Sentinel-2 via HLS",
@@ -3344,6 +3345,7 @@
   "Iran Kinetic": "Iran cinétique",
   "Yemen FLOT": "FLOT Yémen",
   "Latest Drop": "Dernière publication",
+  "GhostMaps file unavailable (HTTP {status})": "Fichier GhostMaps indisponible (HTTP {status})",
   "GhostMaps file could not be read": "Le fichier GhostMaps n'a pas pu être lu",
   "{count} source links ↗ · click card to open the first": {
     "one": "{count} lien vers la source ↗ · cliquez sur la carte pour l'ouvrir",
@@ -3578,6 +3580,7 @@
   "The phone camera service is unavailable": "Le service de caméra du téléphone est indisponible",
   "The phone camera port is in use (set VCAM_PORT)": "Le port de la caméra du téléphone est utilisé (définissez VCAM_PORT)",
   "No network connection for a phone to reach": "Aucune connexion réseau accessible depuis un téléphone",
+  "Phone camera unavailable": "Caméra du téléphone indisponible",
   "Phone camera session ended": "Session de caméra du téléphone terminée",
   "Nothing to focus on there": "Rien à focaliser ici",
   "Take reached its length limit and was saved": "La prise a atteint sa durée maximale et a été enregistrée",

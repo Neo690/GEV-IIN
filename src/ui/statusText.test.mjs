@@ -30,6 +30,7 @@ test('en: status lines and errors show as they came', () => {
     ...STATUS_LINES,
     'ECCC HTTP 503',
     'GNSS feed unavailable (HTTP 503)',
+    'GhostMaps file unavailable (HTTP 503)',
     'Upstream response too large',
   ]) {
     assert.equal(translateFeedError(text), text);
@@ -72,6 +73,18 @@ for (const locale of ['es', 'ru']) {
       const text = 'Upstream response too large';
       assert.notEqual(t(text), text, 'the catalog has the entry');
       assert.equal(translateFeedError(text), t(text));
+    });
+  });
+
+  test(`${locale}: a GhostMaps file HTTP error translates`, () => {
+    inLocale(locale, () => {
+      const text = 'GhostMaps file unavailable (HTTP 503)';
+      const shown = translateFeedError(text);
+      assert.equal(
+        shown,
+        t('GhostMaps file unavailable (HTTP {status})', { status: 503 }),
+      );
+      assert.notEqual(shown, text);
     });
   });
 }

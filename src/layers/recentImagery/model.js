@@ -60,7 +60,7 @@ export const PRODUCTS = Object.freeze({
     label: 'VIIRS', // i18n-ignore: product code
     name: msg('Daily overview'),
     source: 'viirs',
-    sensor: 'VIIRS NOAA-21',
+    sensor: msg('VIIRS NOAA-21'),
     resolutionM: 250,
     gibsLayer: 'VIIRS_NOAA21_CorrectedReflectance_TrueColor',
     maxLevel: 9,

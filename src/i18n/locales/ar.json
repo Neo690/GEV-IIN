@@ -1062,6 +1062,7 @@
   "MORE DETAIL · 30 m": "تفاصيل أكبر · 30 م",
   "Sentinel-2 and Landsat via HLS, 30 m, every 2–6 days": "Sentinel-2 وLandsat عبر HLS، 30 م، كل 2–6 أيام",
   "DAILY OVERVIEW · 250 m": "نظرة يومية · 250 م",
+  "VIIRS NOAA-21": "VIIRS NOAA-21",
   "VIIRS daily mosaic, 250 m, follows broad changes; little detail under 25 km": "فسيفساء VIIRS اليومية، 250 م، تتبع التغيّرات الواسعة؛ تفاصيل قليلة تحت 25 كم",
   "Sentinel-2": "Sentinel-2",
   "Sentinel-2 via HLS": "Sentinel-2 via HLS",
@@ -3554,6 +3555,7 @@
   "Iran Kinetic": "إيران حركي",
   "Yemen FLOT": "خط المواجهة في اليمن",
   "Latest Drop": "أحدث إصدار",
+  "GhostMaps file unavailable (HTTP {status})": "ملف GhostMaps غير متاح (HTTP {status})",
   "GhostMaps file could not be read": "تعذّر قراءة ملف GhostMaps",
   "{count} source links ↗ · click card to open the first": {
     "zero": "{count} رابط مصدر ↗ · انقر على البطاقة لفتحه",
@@ -3815,6 +3817,7 @@
   "The phone camera service is unavailable": "خدمة كاميرا الهاتف غير متاحة",
   "The phone camera port is in use (set VCAM_PORT)": "منفذ كاميرا الهاتف قيد الاستخدام (اضبط VCAM_PORT)",
   "No network connection for a phone to reach": "لا يوجد اتصال شبكة يمكن للهاتف الوصول إليه",
+  "Phone camera unavailable": "كاميرا الهاتف غير متاحة",
   "Phone camera session ended": "انتهت جلسة كاميرا الهاتف",
   "Nothing to focus on there": "لا يوجد ما يمكن التركيز عليه هناك",
   "Take reached its length limit and was saved": "بلغت اللقطة حدّ الطول وتم حفظها",
