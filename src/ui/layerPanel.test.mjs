@@ -595,3 +595,43 @@ test('a passive boot restore repaints the settled toggle row (netmon scenario)',
     globalThis.document = previousDocument;
   }
 });
+
+test('CCTV geometry progress is loading only while its drain is active', async () => {
+  const { LayerPanel, layerFeedState, isLayerLoading } = await import(
+    './layerPanel.js'
+  );
+  assert.equal(
+    isLayerLoading({ loading: { active: false, loaded: 48, total: 48 } }),
+    false,
+    'an inactive progress object is not a load',
+  );
+  assert.equal(
+    layerFeedState({
+      loading: { active: false, loaded: 48, total: 48 },
+      count: 4000,
+      lastUpdate: Date.now(),
+    }),
+    'nominal',
+    'a settled CCTV drain reads nominal',
+  );
+  assert.equal(
+    layerFeedState({ loading: { active: true, loaded: 4, total: 48 } }),
+    'loading',
+    'an active CCTV drain still reads loading',
+  );
+  assert.equal(isLayerLoading({ loading: true }), true);
+  assert.equal(isLayerLoading({ loading: false }), false);
+
+  const text = LayerPanel.prototype._buildMetaText.call(
+    { _timeAgo: () => 'now' },
+    {
+      source: 'CCTV',
+      stats: {
+        loading: { active: false, loaded: 48, total: 48 },
+        count: 4000,
+        lastUpdate: Date.now(),
+      },
+    },
+  );
+  assert.doesNotMatch(text, /load|chargement/i);
+});

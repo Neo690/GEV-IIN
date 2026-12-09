@@ -124,7 +124,15 @@ export function createWeatherLayer({
   const observationDelayed = () =>
     manifest?.latest &&
     Date.now() - Date.parse(manifest.latest) >
-      (product === 'clouds' ? 240 : lightning ? 45 : 20) * 60_000;
+      // Both cloud products are NOAA satellite mosaics: their own panel text
+      // says 2–3 h delayed, so a 20 min radar/lightning budget marked a normal
+      // regional frame stale. Only radar and lightning are near-real-time.
+      (product === 'clouds' || product === 'clouds-regional'
+        ? 240
+        : lightning
+          ? 45
+          : 20) *
+        60_000;
   const stop = () => {
     if (clock) return;
     playing = false;

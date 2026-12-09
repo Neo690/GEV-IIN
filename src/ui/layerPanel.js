@@ -1,7 +1,7 @@
 import { syncChipGroup } from './chipGroup.js';
 import { syncRowList } from './rowList.js';
-import { layerFeedState } from '../data/feedState.js';
-export { layerFeedState } from '../data/feedState.js';
+import { isLayerLoading, layerFeedState } from '../data/feedState.js';
+export { isLayerLoading, layerFeedState } from '../data/feedState.js';
 import { GUIDANCE_STATUSES } from '../loadingFeedback.js';
 import { keyGuidanceText, keyRequirementText } from './keyGuidance.js';
 import {
@@ -764,7 +764,7 @@ export class LayerPanel {
       return `${source} · ${translateKnown(stats.statusMessage.trim())}`;
     }
     const ago = stats.lastUpdate ? this._timeAgo(stats.lastUpdate) : t('never');
-    if (stats.loading) {
+    if (isLayerLoading(stats)) {
       const loadingLabel =
         typeof stats.loadingLabel === 'string' && stats.loadingLabel.trim()
           ? translateStatusLine(stats.loadingLabel.trim())

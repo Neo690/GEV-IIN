@@ -96,6 +96,8 @@ final class LiveApi {
     // (src/data/transitFeeds.js). The page decodes the protobuf itself.
     "cdn.mbta.com",
     "data.texas.gov",
+    // CapMetro's Texas Socrata file redirects to this signed blob host.
+    "sa-core-blob-storage-us-east-1-fedramp-prod.s3-fips.us-east-1.amazonaws.com",
     "svc.metrotransit.org",
     "realtime.hsl.fi",
     "gtfs.ovapi.nl",
@@ -1036,14 +1038,12 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
   /**
    * Read one allowlisted host, following a few redirects that stay on it.
    *
-   * The fixed host list is what keeps this route from being a general proxy,
-   * and a redirect only keeps that promise when it does not leave the host
-   * that was checked. Operators do redirect inside their own tree — the
-   * Texas Socrata endpoint answers 302 to its own /api/views path for the
-   * CapMetro feed — so a same-host hop is followed and anything else refused.
+   * The fixed host list is what keeps this route from being a general proxy.
+   * A redirect is followed only to another host already on that list: Texas
+   * Socrata sends the CapMetro feed through its own /api/views path and then
+   * to its signed S3 blob host, while anything off the list is refused.
    */
   private static byte[] getUpstream(String target) throws IOException {
-    String host = new URL(target).getHost();
     String current = target;
     for (int hop = 0; hop <= UPSTREAM_MAX_REDIRECTS; hop += 1) {
       HttpURLConnection connection = null;
@@ -1065,7 +1065,6 @@ private static WebResourceResponse enrichment(String tail) throws IOException {
           if (
             next == null ||
             !"https".equals(next.getProtocol()) ||
-            !host.equalsIgnoreCase(next.getHost()) ||
             !upstreamHostAllowed(next.getHost())
           ) {
             throw new IOException("redirect refused");

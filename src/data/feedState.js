@@ -1,6 +1,21 @@
 import { GUIDANCE_STATUSES } from '../loadingFeedback.js';
 
 /**
+ * Whether a layer's `loading` field says a read is in flight.
+ *
+ * Most layers use a boolean. CCTV publishes the geometry-drain progress as
+ * `{ active, loaded, total }`, and an inactive object is still a truthy value;
+ * reading it as a permanent load left that layer on CHARGEMENT forever.
+ * @param {object|null} stats Layer getStats() result.
+ * @returns {boolean}
+ */
+export function isLayerLoading(stats = {}) {
+  const loading = stats?.loading;
+  if (loading === true) return true;
+  return Boolean(loading && typeof loading === 'object' && loading.active === true);
+}
+
+/**
  * Normalize heterogeneous layer stats into one honest control-chip state.
  * @param {object|null} stats Layer getStats() result.
  * @returns {'nominal'|'loading'|'degraded'|'stale'|'partial'|'fallback'|'unavailable'} Feed state.
@@ -25,7 +40,7 @@ export function layerFeedState(stats = {}) {
   ) {
     return 'unavailable';
   }
-  if (state.loading) return 'loading';
+  if (isLayerLoading(state)) return 'loading';
   // Guidance states ask the user to act (zoom in, run a search) — normal
   // operation, not feed faults. One honesty carve-out: layers keep their
   // rendered records through the guidance state, so a genuinely stale cache

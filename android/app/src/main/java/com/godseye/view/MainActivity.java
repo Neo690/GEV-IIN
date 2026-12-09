@@ -734,7 +734,10 @@ public class MainActivity extends Activity {
       if (!"GET".equals(method) && !"HEAD".equals(method)) return null;
       if (!LiveApi.handles(path)) return null;
       WebResourceResponse local = LiveApi.serve(request);
-      if (local == null || local.getStatusCode() >= 500) return null;
+      // A 4xx means the shell does not serve this route. Returning it would
+      // replace a meaningful server answer (netmon's 503 "not configured")
+      // with a misleading local 404. Only a successful local answer wins.
+      if (local == null || local.getStatusCode() >= 400) return null;
       Log.i(
         TAG,
         "Data server answered " + status + " for " + path +
