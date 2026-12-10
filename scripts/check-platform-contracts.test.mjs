@@ -354,6 +354,73 @@ test('a gate that stops keeping its report is caught', () => {
   assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
 });
 
+test('a gate that stops waiting for the other publishers is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    'node scripts/published-assets-ready.mjs',
+    '',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a gate that can read runs without the actions permission is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    '  actions: read',
+    '',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a gate that verifies before the readiness check is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    "      - name: Verify the published assets\n        if: steps.readiness.outputs.ready == 'true'\n",
+    '      - name: Verify the published assets\n',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a readiness step that loses the id the verify step reads is caught', () => {
+  const files = mutate(
+    '.github/workflows/published-assets.yml',
+    'id: readiness',
+    'id: preflight',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a gate that moves readiness after the verify step is caught', () => {
+  const file = '.github/workflows/published-assets.yml';
+  const files = platformFiles();
+  const source = files[file];
+  const start = source.indexOf('      - name: Wait for the other publishers');
+  const end = source.indexOf('      # aapt2', start);
+  assert.ok(start !== -1 && end !== -1, 'readiness step is missing');
+  const readiness = source.slice(start, end);
+  const without = source.slice(0, start) + source.slice(end);
+  const verifyStart = without.indexOf(
+    '      - name: Verify the published assets',
+  );
+  const verifyEnd = without.indexOf(
+    '      - name: Upload the report',
+    verifyStart,
+  );
+  assert.ok(verifyStart !== -1 && verifyEnd !== -1, 'verify step is missing');
+  files[file] =
+    without.slice(0, verifyEnd) + readiness + without.slice(verifyEnd);
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
+test('a publisher renamed away from the readiness list is caught', () => {
+  const files = mutate(
+    '.github/workflows/android-apk.yml',
+    'name: Android APK',
+    'name: Android package',
+  );
+  assert.ok(failed(evaluatePlatformContracts(files), 'release.gate'));
+});
+
 test('a payload that stops rejecting credential files is caught', () => {
   const files = mutate(
     'desktop/prepare-payload.mjs',

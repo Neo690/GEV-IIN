@@ -49,6 +49,7 @@ export const PLATFORM_FILES = Object.freeze([
   'scripts/prepare-ios-payload.mjs',
   'scripts/build-clock.mjs',
   'scripts/release-provenance.mjs',
+  'scripts/published-assets-ready.mjs',
   'scripts/verify-published-assets.mjs',
   'src/updates/updateChannel.js',
   '.github/workflows/windows-installer.yml',
@@ -67,6 +68,13 @@ export const DESKTOP_APP_ID = 'com.godseyeview.desktop';
 export const RELEASE_PROVENANCE = Object.freeze({
   manifest: 'provenance.json',
   sbom: 'sbom.cdx.json',
+});
+
+/** The workflow names the readiness preflight must watch. */
+export const PUBLISHER_WORKFLOW_FILES = Object.freeze({
+  'Windows installer': '.github/workflows/windows-installer.yml',
+  'Android APK': '.github/workflows/android-apk.yml',
+  'iOS app': '.github/workflows/ios-app.yml',
 });
 
 /**
@@ -128,6 +136,15 @@ function check(id, ok, detail) {
 
 function textOf(files, file) {
   return String(files[file] ?? '');
+}
+
+/** One named step from a workflow file, including its following lines. */
+function workflowStep(workflow, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    `- name: ${escaped}\\n[\\s\\S]*?(?=\\n      - name: |\\n      # |$)`,
+  );
+  return workflow.match(pattern)?.[0] || '';
 }
 
 function has(files, file, pattern) {
@@ -812,6 +829,12 @@ export function evaluatePlatformContracts(files) {
   );
 
   const gateWorkflow = textOf(files, '.github/workflows/published-assets.yml');
+  const readiness = textOf(files, 'scripts/published-assets-ready.mjs');
+  const readinessStep = workflowStep(
+    gateWorkflow,
+    'Wait for the other publishers',
+  );
+  const verifyStep = workflowStep(gateWorkflow, 'Verify the published assets');
   const provenance = textOf(files, 'scripts/release-provenance.mjs');
   const provenanceWorkflows = Object.values(RELEASE_CHANNELS).map(
     (channel) => channel.workflow,
@@ -846,11 +869,23 @@ export function evaluatePlatformContracts(files) {
         gateWorkflow.includes("'Android APK'") &&
         gateWorkflow.includes("'iOS app'") &&
         gateWorkflow.includes('cron:') &&
+        gateWorkflow.includes('actions: read') &&
+        readinessStep.includes('id: readiness') &&
+        readinessStep.includes('node scripts/published-assets-ready.mjs') &&
+        gateWorkflow.indexOf('name: Wait for the other publishers') <
+          gateWorkflow.indexOf('name: Verify the published assets') &&
+        Object.entries(PUBLISHER_WORKFLOW_FILES).every(([name, file]) =>
+          textOf(files, file).startsWith(`name: ${name}\n`),
+        ) &&
+        Object.keys(PUBLISHER_WORKFLOW_FILES).every((name) =>
+          readiness.includes(`'${name}'`),
+        ) &&
+        verifyStep.includes("if: steps.readiness.outputs.ready == 'true'") &&
         gateWorkflow.includes('node scripts/verify-published-assets.mjs') &&
         gateWorkflow.includes('--repo') &&
         gateWorkflow.includes('--json published-assets.json') &&
         gateWorkflow.includes('if: always()'),
-      'the published-assets gate runs after all three publishers and daily, and keeps its report',
+      'the published-assets gate waits for all three publisher workflows before verifying, runs daily, and keeps its report',
     ),
   );
 
