@@ -2,9 +2,8 @@ name: Deploy to Render
 
 # The Render service was created from a public Git URL, so Render has no
 # webhook on this repository and its `autoDeploy` never fires by itself. This
-# workflow is the bridge: a push to the branch the service builds from asks
-# Render for a deploy through its API, which is the same call the dashboard's
-# "Manual Deploy" makes.
+# workflow is the bridge: a push to main asks Render for a deploy through its
+# API, which is the same call the dashboard's "Manual Deploy" makes.
 #
 # It also stays until the deploy is live and then asks the public origin the
 # same questions a browser does, so a broken build shows up as a red run
@@ -178,6 +177,17 @@ jobs:
             echo "::error::Render refused the service update with HTTP $code"
             exit 1
           }
+          # A successful PATCH is not proof that Render kept the branch. Read
+          # the service back before asking it to deploy a commit from main.
+          branch=$(curl -sS --fail-with-body \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            "https://api.render.com/v1/services/${RENDER_SERVICE_ID}" \
+            | jq -r '.branch // ""')
+          echo "Render service branch: ${branch:-empty}"
+          if [ "$branch" != "main" ]; then
+            echo "::error::Render did not keep the service on main (got '${branch:-empty}')"
+            exit 1
+          fi
 
       - name: Trigger the deploy
         id: trigger
