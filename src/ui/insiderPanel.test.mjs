@@ -194,6 +194,25 @@ test('a layer that is not registered yet yields an empty window, not a crash', (
   panel.destroy();
 });
 
+test('the window keeps the Tracefour source credit and link visible', () => {
+  const { dataManager } = fakeManager([filing(1)]);
+  const { host } = fakeHost();
+  const panel = createInsiderPanel({ container: host, dataManager });
+  const credit = host.children.find(
+    (child) => child.className === 'insider-panel-credit',
+  );
+  assert.ok(credit, 'the credit line must render');
+  assert.equal(
+    host.children[0],
+    credit,
+    'the credit stays above the scrollable list',
+  );
+  const link = credit.children.find((child) => child.tagName === 'A');
+  assert.equal(link?.href, 'https://tracefour.com/filings');
+  assert.equal(link?.textContent, 'Tracefour');
+  panel.destroy();
+});
+
 test('without a container or a manager there is no window', () => {
   assert.equal(createInsiderPanel({}), null);
   assert.equal(createInsiderPanel({ container: fakeHost().host }), null);

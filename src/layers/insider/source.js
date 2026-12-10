@@ -5,9 +5,9 @@ const DEFAULT_URL = '/api/insider';
 /**
  * Same-origin acquisition source for insider filings.
  *
- * EDGAR requires a declared User-Agent and sends no CORS headers, so the browser
- * never talks to sec.gov: the server proxy parses the Atom feed and answers
- * prepared rows. Validation happens before a snapshot can replace the list.
+ * The browser never talks to sec.gov: the server proxy reads Form 4 rows from
+ * Tracefour's JSON API and answers prepared rows. Validation happens before a
+ * snapshot can replace the list.
  */
 export function createInsiderSource({
   fetchImpl = (...args) => globalThis.fetch(...args),

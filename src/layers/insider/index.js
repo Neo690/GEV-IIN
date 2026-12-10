@@ -30,7 +30,7 @@ export function createInsiderLayer({ source } = {}) {
     id: 'insider',
     name: 'Insider filings (Form 4)',
     icon: '📈',
-    source: 'SEC EDGAR',
+    source: 'SEC EDGAR · Tracefour · Open market',
     updateInterval: 300000,
 
     init() {
@@ -128,7 +128,7 @@ export function createInsiderLayer({ source } = {}) {
       return {
         // Generic row descriptor (see conflict-events): `readout: true` would
         // hand the card to the weather readout host and hide this row's list.
-        info: `${t('SEC EDGAR')} · ${statusText}`,
+        info: `${t('SEC EDGAR')} · Tracefour · Open market · ${statusText}`,
         list: {
           ariaLabel: t('Latest insider filings'),
           items: this.getRecentFilings(READOUT_LIMIT),

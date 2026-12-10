@@ -10,7 +10,8 @@ import { syncRowList } from './rowList.js';
  * disagree about an issuer, an owner, or a form type.
  *
  * The window renders even while the layer is off: it then states the layer's
- * own info line ("SEC EDGAR · 0 filings") instead of showing an empty box.
+ * own info line ("SEC EDGAR · Tracefour · 0 filings") instead of showing an
+ * empty box. The top line keeps the CC BY 4.0 source credit and link visible.
  */
 export const INSIDER_PANEL_ID = 'insider-panel';
 export const INSIDER_LAYER_ID = 'insider';
@@ -42,7 +43,20 @@ export function createInsiderPanel({
   const status = document.createElement('p');
   status.className = 'insider-panel-status';
   status.id = 'insider-status';
-  container.append(status, list);
+  const credit = document.createElement('p');
+  credit.className = 'insider-panel-credit';
+  const creditLabel = document.createElement('span');
+  creditLabel.textContent = `${t('Source')}: `;
+  const creditLink = document.createElement('a');
+  creditLink.href = 'https://tracefour.com/filings';
+  creditLink.target = '_blank';
+  creditLink.rel = 'noopener noreferrer';
+  creditLink.textContent = 'Tracefour';
+  const creditLicense = document.createElement('span');
+  creditLicense.textContent = ' (CC BY 4.0) · open-market Form 4';
+  credit.append(creditLabel, creditLink, creditLicense);
+  // Keep the licence and link in view above the scrollable list.
+  container.append(credit, status, list);
   const badge = container
     .closest?.('[data-panel-id]')
     ?.querySelector?.('#insider-count');
@@ -84,6 +98,7 @@ export function createInsiderPanel({
       if (typeof unsubscribe === 'function') unsubscribe();
       list.remove();
       status.remove();
+      credit.remove();
     },
   };
 }

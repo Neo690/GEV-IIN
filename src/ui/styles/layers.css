@@ -1463,6 +1463,15 @@ body.recording-mode #right-context-rail > [data-panel-id] {
 .insider-panel-status[hidden] {
   display: none;
 }
+.insider-panel-credit {
+  margin: 0;
+  font-size: 0.68rem;
+  opacity: 0.6;
+}
+.insider-panel-credit a {
+  color: inherit;
+  text-decoration: underline;
+}
 
 /* Conflict window: same scrolling list chrome, amber to match the toll bands. */
 .conflict-panel-inner {
