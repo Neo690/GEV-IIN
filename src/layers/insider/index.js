@@ -141,10 +141,19 @@ export function createInsiderLayer({ source } = {}) {
     },
 
     getStats() {
+      // The live canary needs the newest filing, not just the fetch time: a
+      // healthy endpoint can keep serving a frozen list. Rows are normally
+      // sorted newest first, but the maximum is cheap and survives any source.
+      let latestFiledAt = null;
+      for (const row of _rows) {
+        if (Number.isFinite(row?.filedAt) && row.filedAt > (latestFiledAt ?? 0))
+          latestFiledAt = row.filedAt;
+      }
       return {
         count: _rows.length,
         lastUpdate: _lastUpdate,
         lastError: _lastError,
+        latestFiledAt,
       };
     },
 

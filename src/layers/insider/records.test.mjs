@@ -2,11 +2,9 @@
 // Pure validation and mapping — no viewer, no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  MAX_INSIDER_FILINGS,
-  normalizeInsiderPayload,
-} from './records.js';
+import { MAX_INSIDER_FILINGS, normalizeInsiderPayload } from './records.js';
 import { filingLabel, isAmendment, mapAnalystRecord } from './model.js';
+import { createInsiderLayer } from './index.js';
 
 test('proxy payload: validates rows and rejects a non-list', () => {
   const validated = normalizeInsiderPayload({
@@ -75,4 +73,46 @@ test('label: missing sides stay readable', () => {
 test('amendment flag follows the form type', () => {
   assert.equal(isAmendment('4/A'), true);
   assert.equal(isAmendment('4'), false);
+});
+
+test('layer stats carry the newest filing time for the live canary', async () => {
+  const layer = createInsiderLayer({
+    source: {
+      getSnapshot: async () => [
+        {
+          id: 'B',
+          company: 'BETA',
+          insider: 'K ROE',
+          filedAt: 1_000,
+          filedDay: '2026-12-09',
+        },
+        {
+          id: 'A',
+          company: 'ACME',
+          insider: 'J DOE',
+          filedAt: 2_000,
+          filedDay: '2026-12-10',
+        },
+      ],
+    },
+  });
+  layer.init();
+  layer.enable();
+  await layer.update();
+  const stats = layer.getStats();
+  assert.equal(stats.count, 2);
+  assert.equal(stats.latestFiledAt, 2_000);
+  assert.equal(stats.lastError, null);
+  layer.destroy();
+});
+
+test('layer stats have no filing time when no row carries one', async () => {
+  const layer = createInsiderLayer({
+    source: { getSnapshot: async () => [{ id: 'A', filedAt: null }] },
+  });
+  layer.init();
+  layer.enable();
+  await layer.update();
+  assert.equal(layer.getStats().latestFiledAt, null);
+  layer.destroy();
 });
