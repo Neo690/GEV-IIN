@@ -115,13 +115,15 @@ const C = {
 };
 
 /**
- * The gate's contract. These 16 layers were the temporary live pass; keeping
+ * The gate's contract. These 17 layers were the temporary live pass; keeping
  * them in one list makes the policy for each upstream reviewable. The list is
  * an execution policy, not the inventory: validateKeylessInventory() derives
  * the full keyless candidate set from the layers' key declarations and
  * requires every candidate to have an include or exclude decision below.
  *
  * - expect.min is the number of rows a healthy keyless source provides.
+ * - expect.freshAt names a stats timestamp and expect.maxAgeMs the oldest it
+ *   may be; a live layer with rows older than that is a FAIL, not a PASS.
  * - externalFailure says an outage of that provider is a classified EXTERNAL
  *   outcome, not an app failure. evidencePrefix scopes the evidence to the app route
  *   that proxies that provider, or to the direct https URL of a browser-read
@@ -203,12 +205,12 @@ export const KEYED_LAYERS = [
  * historical PR.
  *
  * The contract is a ratchet against a green-but-empty canary: adding a new
- * keyless layer as an exclusion would push the excluded count past 35, so it
+ * keyless layer as an exclusion would push the excluded count past 34, so it
  * must either join the live pass or deliberately change this number.
  */
 export const KEYLESS_CANARY_CONTRACT = Object.freeze({
-  includedMin: 16,
-  excludedMax: 35,
+  includedMin: 17,
+  excludedMax: 34,
 });
 
 export const KEYLESS_CANARY_DECISIONS = Object.freeze({
@@ -277,10 +279,7 @@ export const KEYLESS_CANARY_DECISIONS = Object.freeze({
     decision: 'exclude',
     reason: 'Deterministic activation matrix covers its data path.',
   }),
-  insider: Object.freeze({
-    decision: 'exclude',
-    reason: 'Deterministic activation matrix covers its data path.',
-  }),
+  insider: Object.freeze({ decision: 'include' }),
   'iot-sensors': Object.freeze({
     decision: 'exclude',
     reason: 'Deterministic activation matrix covers its data path.',
@@ -486,6 +485,22 @@ export const KEYLESS_LAYERS = [
         'GDELT can fail upstream while the app proxy is healthy; the layer then has no fresh event snapshot.',
     },
   },
+  {
+    id: 'insider',
+    provider: 'Tracefour',
+    expect: {
+      min: 1,
+      freshAt: 'latestFiledAt',
+      // Form 4s are filed on business days. A week without a newer filing
+      // means the list is frozen, not that the market is quiet.
+      maxAgeMs: 7 * 24 * 60 * 60 * 1000,
+    },
+    externalFailure: {
+      evidencePrefix: '/api/insider',
+      reason:
+        'Tracefour can fail upstream while the app proxy is healthy; /api/insider then answers 503 and the layer has no fresh Form 4 list.',
+    },
+  },
 ];
 
 const ACTIVE_LAYERS = KEYED ? KEYED_LAYERS : KEYLESS_LAYERS;
@@ -528,6 +543,18 @@ export function validateKeylessManifest(manifest = KEYLESS_LAYERS) {
       Number(entry.expect.min) <= 0
     ) {
       errors.push(`${label}: expect.min must be a positive number`);
+    }
+    const freshAt = entry.expect?.freshAt;
+    const maxAgeMs = entry.expect?.maxAgeMs;
+    if ((freshAt === undefined) !== (maxAgeMs === undefined)) {
+      errors.push(
+        `${label}: expect.freshAt and expect.maxAgeMs must be set together`,
+      );
+    } else if (freshAt !== undefined) {
+      if (typeof freshAt !== 'string' || !freshAt.trim())
+        errors.push(`${label}: expect.freshAt must be a stats field name`);
+      if (!Number.isFinite(Number(maxAgeMs)) || Number(maxAgeMs) <= 0)
+        errors.push(`${label}: expect.maxAgeMs must be a positive number`);
     }
     if (
       entry.expect?.mode !== undefined &&
@@ -880,6 +907,51 @@ function externalVerdict(layer, evidence, { count, error }) {
   };
 }
 
+/** Compact age for a PASS reason and the contract listing. */
+const formatAge = (ms) => {
+  const seconds = Math.max(0, Math.round(Number(ms) / 1000));
+  if (seconds < 90) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.ceil(hours / 24)}d`;
+};
+
+/**
+ * A row count alone cannot prove a live feed. A healthy provider can keep
+ * serving a frozen list, so a layer may name the stat that carries its newest
+ * row's timestamp and the age it must stay under. Pure; the classifier owns
+ * the verdict.
+ */
+function freshnessOutcome(
+  layer,
+  stats,
+  { count = null, now = Date.now() } = {},
+) {
+  const field = layer?.expect?.freshAt;
+  const maxAgeMs = Number(layer?.expect?.maxAgeMs);
+  if (!field || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return null;
+  const latest = Number(stats?.[field]);
+  if (!Number.isFinite(latest) || latest <= 0) {
+    return {
+      status: 'FAIL',
+      reason: `no ${field} on ${count ?? 'unknown'} rows`,
+      count,
+    };
+  }
+  const ageMs = Math.max(0, now - latest);
+  if (ageMs > maxAgeMs) {
+    return {
+      status: 'FAIL',
+      reason: `newest row is ${formatAge(ageMs)} old (max ${formatAge(maxAgeMs)})`,
+      count,
+      ageMs,
+    };
+  }
+  return { ageMs, reason: `newest row ${formatAge(ageMs)} old` };
+}
+
 /**
  * Decide one layer's outcome from its manager snapshot and the API evidence
  * collected during its activation window. Pure and exported for the unit test.
@@ -894,6 +966,7 @@ export function classifyLayerOutcome({
   timedOut = false,
   timeoutMs = 0,
   errorOverride = null,
+  now = Date.now(),
 }) {
   if (!snapshot) {
     return { status: 'PENDING', reason: 'waiting for the layer manager' };
@@ -997,9 +1070,11 @@ export function classifyLayerOutcome({
   }
 
   if (count !== null && count >= expected) {
+    const fresh = freshnessOutcome(layer, stats, { count, now });
+    if (fresh?.status) return fresh;
     return {
       status: 'PASS',
-      reason: `count ${count} >= ${expected}`,
+      reason: `count ${count} >= ${expected}${fresh ? `; ${fresh.reason}` : ''}`,
       count,
     };
   }
@@ -1303,6 +1378,9 @@ function printList(manifest) {
       layer.allowEmpty ? 'allow-empty' : null,
       layer.unconfigured ? `unconfigured=${layer.unconfigured.env}` : null,
       layer.expect?.mode ? `mode=${layer.expect.mode}` : null,
+      layer.expect?.freshAt
+        ? `fresh=${layer.expect.freshAt}<=${formatAge(layer.expect.maxAgeMs)}`
+        : null,
       layer.view ? 'local-view' : null,
     ].filter(Boolean);
     console.log(

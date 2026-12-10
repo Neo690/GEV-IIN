@@ -43,7 +43,7 @@ const classify = (id, state, options = {}) =>
 test('the keyless manifest is valid and covers the temporary live set', () => {
   const validation = validateKeylessManifest();
   assert.equal(validation.ok, true, validation.errors.join('\n'));
-  assert.equal(KEYLESS_LAYERS.length, 16);
+  assert.equal(KEYLESS_LAYERS.length, 17);
   assert.deepEqual(
     KEYLESS_LAYERS.map((entry) => entry.id),
     [
@@ -63,6 +63,7 @@ test('the keyless manifest is valid and covers the temporary live set', () => {
       'fire-perimeters',
       'bikeshare',
       'gdelt',
+      'insider',
     ],
   );
 });
@@ -71,8 +72,8 @@ test('the keyless inventory is derived from key declarations and fully decided',
   const inventory = validateKeylessInventory();
   assert.equal(inventory.ok, true, inventory.errors.join('\n'));
   assert.equal(inventory.keylessIds.length, 51);
-  assert.equal(inventory.included, 16);
-  assert.equal(inventory.excluded, 35);
+  assert.equal(inventory.included, 17);
+  assert.equal(inventory.excluded, 34);
   assert.deepEqual(
     inventory.keylessIds,
     deriveKeylessLayerIds(APPLICATION_LAYER_METADATA),
@@ -104,8 +105,8 @@ test('the keyless inventory is derived from key declarations and fully decided',
 });
 
 test('the keyless canary contract cannot silently shrink', () => {
-  assert.equal(KEYLESS_CANARY_CONTRACT.includedMin, 16);
-  assert.equal(KEYLESS_CANARY_CONTRACT.excludedMax, 35);
+  assert.equal(KEYLESS_CANARY_CONTRACT.includedMin, 17);
+  assert.equal(KEYLESS_CANARY_CONTRACT.excludedMax, 34);
 
   // Moving a live layer to the exclusion column would leave the canary
   // deliberately smaller, so the contract must fail until the number is
@@ -282,6 +283,70 @@ test('a live source with rows is a PASS', () => {
   const result = classify('earthquakes', snapshot({ stats: { count: 53 } }));
   assert.equal(result.status, 'PASS');
   assert.equal(result.count, 53);
+});
+
+test('the insider canary fails a frozen Form 4 list', () => {
+  const now = Date.parse('2026-12-10T15:00:00.000Z');
+  const state = (latestFiledAt) =>
+    snapshot({ stats: { count: 400, latestFiledAt } });
+
+  const fresh = classifyLayerOutcome({
+    layer: layer('insider'),
+    snapshot: state(now - 2 * 60 * 60 * 1000),
+    now,
+  });
+  assert.equal(fresh.status, 'PASS');
+  assert.match(fresh.reason, /newest row 2h old/);
+
+  const stale = classifyLayerOutcome({
+    layer: layer('insider'),
+    snapshot: state(now - 8 * 24 * 60 * 60 * 1000),
+    now,
+  });
+  assert.equal(stale.status, 'FAIL');
+  assert.match(stale.reason, /newest row is 8d old/);
+  assert.match(stale.reason, /max 7d/);
+
+  const boundary = classifyLayerOutcome({
+    layer: layer('insider'),
+    snapshot: state(now - (7 * 24 + 1) * 60 * 60 * 1000),
+    now,
+  });
+  assert.equal(boundary.status, 'FAIL');
+  assert.match(boundary.reason, /newest row is 8d old/);
+  assert.match(boundary.reason, /max 7d/);
+
+  const undated = classifyLayerOutcome({
+    layer: layer('insider'),
+    snapshot: state(null),
+    now,
+  });
+  assert.equal(undated.status, 'FAIL');
+  assert.match(undated.reason, /no latestFiledAt/);
+});
+
+test('a Tracefour 503 is EXTERNAL for the insider feed', () => {
+  const result = classifyLayerOutcome({
+    layer: layer('insider'),
+    snapshot: snapshot({
+      stats: { count: 0, lastError: 'Insider HTTP 503' },
+    }),
+    evidence: [{ status: 503, url: '/api/insider' }],
+  });
+  assert.equal(result.status, 'EXTERNAL');
+  assert.match(result.reason, /Tracefour/);
+});
+
+test('the manifest requires freshAt and maxAgeMs together', () => {
+  const broken = structuredClone(KEYLESS_LAYERS);
+  const insider = broken.find((entry) => entry.id === 'insider');
+  delete insider.expect.maxAgeMs;
+  const validation = validateKeylessManifest(broken);
+  assert.equal(validation.ok, false);
+  assert.ok(
+    validation.errors.some((error) => error.includes('must be set together')),
+    validation.errors.join('\n'),
+  );
 });
 
 test('a declared empty feed is EMPTY, not FAIL', () => {
