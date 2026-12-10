@@ -112,3 +112,17 @@ test('a render key is either synced or carries a literal value', () => {
     `render keys that are neither sync:false nor value: ${invalid.join(', ')}`,
   );
 });
+
+test('the Render blueprint deploys the service from main', () => {
+  const branch = read('render.yaml').match(
+    /^\s*name:\s*gev-data\s*\n\s*branch:\s*(\S+)\s*$/m,
+  )?.[1];
+  assert.equal(branch, 'main');
+});
+
+test('the Render deploy workflow checks out and pins main', () => {
+  const workflow = read('.github/workflows/render-deploy.yml');
+  assert.match(workflow, /^\s{4}branches:\s*\[main\]\s*$/m);
+  assert.match(workflow, /^\s+ref:\s*main\s*$/m);
+  assert.match(workflow, /"branch":"main"/);
+});

@@ -12,6 +12,7 @@
 services:
   - type: web
     name: gev-data
+    branch: main
     runtime: docker
     dockerfilePath: ./Dockerfile.preview
     plan: free
