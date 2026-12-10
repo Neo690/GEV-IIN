@@ -51,8 +51,9 @@ export function createInsiderPanel({
   creditLink.href = 'https://tracefour.com/filings';
   creditLink.target = '_blank';
   creditLink.rel = 'noopener noreferrer';
-  creditLink.textContent = 'Tracefour';
+  creditLink.textContent = 'Tracefour'; // i18n-ignore — product name
   const creditLicense = document.createElement('span');
+  // i18n-ignore — licence name and the source's data scope are not translated.
   creditLicense.textContent = ' (CC BY 4.0) · open-market Form 4';
   credit.append(creditLabel, creditLink, creditLicense);
   // Keep the licence and link in view above the scrollable list.
