@@ -1081,6 +1081,58 @@ test('weatherManifestResponse builds valid NOAA nowCOAST manifest', async () => 
   assert.equal(data.latest, '2026-10-23T17:55:00.000Z');
 });
 
+test('regional weather reads its own time dimension, not the first hourly list', async () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<WMS_Capabilities version="1.3.0">
+  <Capability>
+    <Layer>
+      <Name>global_longwave_imagery_mosaic</Name>
+      <Dimension name="time" units="ISO8601">2026-10-23T15:00:00Z,2026-10-23T16:00:00Z,2026-10-23T17:00:00Z</Dimension>
+    </Layer>
+    <Layer>
+      <Name>goes_longwave_imagery</Name>
+      <Dimension name="time" units="ISO8601">2026-10-23T17:45:00Z,2026-10-23T17:50:00Z,2026-10-23T17:55:00Z</Dimension>
+    </Layer>
+  </Capability>
+</WMS_Capabilities>`;
+
+  const res = await weatherManifestResponse({
+    search: '?product=clouds-regional',
+    now: () => NOW,
+    upstream: async () => new Response(xml, { status: 200 }),
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.latest, '2026-10-23T17:55:00.000Z');
+  assert.deepEqual(data.times.slice(-2), [
+    '2026-10-23T17:50:00.000Z',
+    '2026-10-23T17:55:00.000Z',
+  ]);
+});
+
+test('a missing regional layer never borrows the global hourly dimension', async () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<WMS_Capabilities version="1.3.0">
+  <Capability>
+    <Layer>
+      <Name>global_longwave_imagery_mosaic</Name>
+      <Dimension name="time" units="ISO8601">2026-10-23T15:00:00Z,2026-10-23T16:00:00Z,2026-10-23T17:00:00Z</Dimension>
+    </Layer>
+  </Capability>
+</WMS_Capabilities>`;
+
+  const res = await weatherManifestResponse({
+    search: '?product=clouds-regional',
+    // Past the two-minute manifest cache so this test reads the XML again.
+    now: () => NOW + 180_001,
+    upstream: async () => new Response(xml, { status: 200 }),
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.latest, '2026-10-23T18:00:00.000Z');
+  assert.equal(data.times.length, 13);
+});
+
 test('windManifestResponse and windGridResponse answer with valid GFS grid', async () => {
   const mRes = windManifestResponse({ search: '?model=gfs', now: () => NOW });
   assert.equal(mRes.status, 200);

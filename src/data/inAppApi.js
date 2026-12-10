@@ -455,9 +455,24 @@ export async function weatherManifestResponse({
     );
     if (res?.ok) {
       const xml = await res.text();
+      // A nowCOAST capabilities document holds one time dimension per layer.
+      // The global mosaic is listed first and steps hourly; reading the first
+      // dimension made the regional layer serve an hour-old frame. Read the
+      // dimension inside the layer this product names.
+      const layerName = new RegExp(
+        `<Name>\\s*${spec.layer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*</Name>`,
+        'i',
+      ).exec(xml);
+      const layerEnd = layerName && xml.indexOf('</Layer>', layerName.index);
+      // If the named layer is absent, do not reuse another layer's dimension:
+      // nominal times below are safer than an hourly global frame.
+      const scope =
+        layerName && layerEnd > layerName.index
+          ? xml.slice(layerName.index, layerEnd)
+          : null;
       const rawTimes =
-        xml
-          .match(
+        scope
+          ?.match(
             /<Dimension[^>]*name=["']time["'][^>]*>([^<]*)<\/Dimension>/i,
           )?.[1]
           ?.split(',') || [];
