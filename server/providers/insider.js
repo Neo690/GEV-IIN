@@ -1,54 +1,122 @@
 import { readCappedResponseText } from './common/http.js';
-import {
-  MAX_INSIDER_FILINGS,
-  parseSecAtomFeed,
-} from '../../src/layers/insider/records.js';
+import { MAX_INSIDER_FILINGS } from '../../src/layers/insider/records.js';
 
 /**
- * SEC EDGAR latest-filings proxy (Form 4 ownership reports).
+ * Form 4 insider-transactions proxy.
  *
- * EDGAR requires a declared User-Agent and sends no CORS headers, so the
- * browser cannot read the Atom feed directly. The route fetches the feed,
- * groups each filing's issuer/reporting entries, and answers prepared rows.
- *
- * Without a real contact in SEC_EDGAR_USER_AGENT the SEC may throttle or block
- * the caller, so the default keeps a project identifier and asks the operator
- * to set a contact address.
+ * sec.gov answers the Render host with HTTP 403 ("undeclared automated
+ * tool"), so the proxy reads the same public filings through Tracefour's
+ * keyless JSON API. Tracefour parses EDGAR into one row per reported
+ * transaction and links every row back to the original filing. Its
+ * compilation is CC BY 4.0: the insider window carries the credit and link.
  *
  * Route: GET /api/insider
- * Upstream: https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent
+ * Upstream: https://tracefour.com/v1/filings
  */
 
 export const INSIDER_ROUTE = '/api/insider';
 export const INSIDER_TIMEOUT_MS = 15_000;
-export const INSIDER_MAX_BYTES = 4 * 1024 * 1024;
+export const INSIDER_MAX_BYTES = 8 * 1024 * 1024;
 export const INSIDER_CACHE_MS = 5 * 60 * 1000;
-// EDGAR's browse-edgar endpoint accepts at most 100 rows per request; a
-// larger count is answered with HTTP 400, not a truncated feed.
-export const INSIDER_COUNT = 100;
-export const DEFAULT_EDGAR_USER_AGENT =
-  'GEV-IIN/0.3 (Neo690@users.noreply.github.com)';
+/** Rows per read; also the layer's hard ceiling. */
+export const INSIDER_COUNT = MAX_INSIDER_FILINGS;
+/** Tracefour accepts 1–500 rows in one response. */
+export const INSIDER_MAX_COUNT = 500;
+export const TRACEFOUR_FILINGS_URL = 'https://tracefour.com/v1/filings';
+export const DEFAULT_INSIDER_USER_AGENT =
+  'GEV-IIN/0.3 (+https://github.com/Neo690/GEV-IIN)';
+
+/** SEC filing dates are New York dates, not UTC dates. */
+const FILING_DAY = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 
 export function buildInsiderUrl({ count = INSIDER_COUNT } = {}) {
-  const params = new URLSearchParams({
-    action: 'getcurrent',
-    type: '4',
-    company: '',
-    dateb: '',
-    owner: 'include',
-    count: String(Math.min(Math.max(count, 1), INSIDER_COUNT)),
-    output: 'atom',
-  });
-  return `https://www.sec.gov/cgi-bin/browse-edgar?${params.toString()}`;
+  const url = new URL(TRACEFOUR_FILINGS_URL);
+  url.searchParams.set('direction', 'all');
+  url.searchParams.set(
+    'limit',
+    String(Math.min(Math.max(count, 1), INSIDER_MAX_COUNT)),
+  );
+  return url.toString();
 }
 
 export function insiderFailure(errorCode, { generatedAt = Date.now() } = {}) {
   return { ok: false, rows: [], error: errorCode, generatedAt };
 }
 
+function asText(value) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text || null;
+}
+
+/**
+ * Map one Tracefour transaction into the row shape the layer validates.
+ * The SEC link is kept as `filingUrl`; the issuer CIK is read from its path.
+ * @param {unknown} raw
+ * @returns {object|null}
+ */
+export function mapTracefourRow(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = asText(raw.filingId);
+  const company = asText(raw.issuerName);
+  const insider = asText(raw.ownerName);
+  if (!id || !company || !insider) return null;
+  const filedMs = Date.parse(raw.filedAt);
+  const filedAt = Number.isFinite(filedMs) ? filedMs : null;
+  const filingUrl = asText(raw.rawFilingUrl) || asText(raw.url);
+  const filedDay =
+    (filedAt ? FILING_DAY.format(new Date(filedAt)) : null) ||
+    asText(raw.transactionDate) ||
+    asText(raw.periodOfReport);
+  return {
+    id,
+    formType: asText(raw.formType) === '4/A' ? '4/A' : '4',
+    company,
+    insider,
+    issuerCik: filingUrl?.match(/\/data\/(\d+)\//)?.[1] ?? null,
+    insiderCik: asText(raw.cik),
+    filedAt,
+    filedDay,
+    filingUrl,
+  };
+}
+
+/**
+ * Validate and map a Tracefour response. Null means the document is not the
+ * expected envelope, or carried rows but none usable.
+ * @param {unknown} payload
+ * @returns {{rows: object[], updatedAt: number|null}|null}
+ */
+export function parseTracefourPayload(payload) {
+  const data = Array.isArray(payload) ? payload : payload?.data;
+  if (!Array.isArray(data)) return null;
+  const rows = data
+    .map(mapTracefourRow)
+    .filter(Boolean)
+    .sort(
+      (a, b) => (b.filedAt ?? 0) - (a.filedAt ?? 0) || a.id.localeCompare(b.id),
+    )
+    .slice(0, MAX_INSIDER_FILINGS);
+  if (!rows.length && data.length) return null;
+  const fetchedAt = Date.parse(payload?.meta?.fetchedAt);
+  const latest = rows.reduce(
+    (newest, row) => Math.max(newest, row.filedAt ?? 0),
+    0,
+  );
+  return {
+    rows,
+    updatedAt: Number.isFinite(fetchedAt) ? fetchedAt : latest || null,
+  };
+}
+
 export function createInsiderHandler({
   fetchImpl = (...args) => globalThis.fetch(...args),
-  userAgent = process.env.SEC_EDGAR_USER_AGENT || DEFAULT_EDGAR_USER_AGENT,
+  userAgent = process.env.INSIDER_USER_AGENT || DEFAULT_INSIDER_USER_AGENT,
   timeoutMs = INSIDER_TIMEOUT_MS,
   maxBytes = INSIDER_MAX_BYTES,
   cacheMs = INSIDER_CACHE_MS,
@@ -66,8 +134,7 @@ export function createInsiderHandler({
         signal: controller.signal,
         headers: {
           'user-agent': userAgent,
-          accept: 'application/atom+xml, application/xml, text/xml',
-          'accept-encoding': 'gzip, deflate',
+          accept: 'application/json',
         },
       });
       if (!upstream.ok) return insiderFailure(`upstream ${upstream.status}`);
@@ -76,7 +143,13 @@ export function createInsiderHandler({
         maxBytes,
       );
       if (tooLarge) return insiderFailure('body-too-large');
-      const parsed = parseSecAtomFeed(text);
+      let payload;
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        return insiderFailure('unparseable');
+      }
+      const parsed = parseTracefourPayload(payload);
       if (!parsed) return insiderFailure('unparseable');
       return {
         ok: true,
