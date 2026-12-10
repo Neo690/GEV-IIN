@@ -27,7 +27,7 @@ export const INSIDER_CACHE_MS = 5 * 60 * 1000;
 // larger count is answered with HTTP 400, not a truncated feed.
 export const INSIDER_COUNT = 100;
 export const DEFAULT_EDGAR_USER_AGENT =
-  'GEV-IIN/0.3 (+https://github.com/Neo690/GEV-IIN)';
+  'GEV-IIN/0.3 (Neo690@users.noreply.github.com)';
 
 export function buildInsiderUrl({ count = INSIDER_COUNT } = {}) {
   const params = new URLSearchParams({

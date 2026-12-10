@@ -36,7 +36,10 @@ test('insider url clamps the count EDGAR accepts', () => {
 test('route and defaults stay stable', () => {
   assert.equal(INSIDER_ROUTE, '/api/insider');
   assert.match(DEFAULT_EDGAR_USER_AGENT, /GEV-IIN/);
-  assert.match(DEFAULT_EDGAR_USER_AGENT, /github\.com\/Neo690\/GEV-IIN/);
+  assert.match(
+    DEFAULT_EDGAR_USER_AGENT,
+    /Neo690@users\.noreply\.github\.com/,
+  );
   assert.deepEqual(insiderFailure('upstream', { generatedAt: 1 }), {
     ok: false,
     rows: [],
