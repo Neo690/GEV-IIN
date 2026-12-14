@@ -39,7 +39,7 @@ jobs:
     steps:
       # The deploy must name a commit on main. A workflow_dispatch can run
       # from another branch, so check main out explicitly.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
