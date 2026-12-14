@@ -83,3 +83,10 @@ ios/xtool/
 ios/.build/
 # xtool writes a build-server description here for editors
 ios/.bsp/
+
+# Local build artefacts of the PC tool (outils-pc). The standalone EXE and the
+# source archive are rebuilt locally; they are not part of the source tree. The
+# 9.6 MB EXE and the 35 KB zip were committed by accident in 41d27982 and are
+# removed from tracking, but they remain in that commit's history.
+/build/Outil-Memoire-Reseau.exe
+/Outil-Memoire-Reseau-source.zip
