@@ -15,7 +15,8 @@ param(
     [switch]$PurgeStandby,
     [string]$SetDns,
     [string]$SetIPv6,
-    [switch]$PrivateMode
+    [switch]$PrivateMode,
+    [switch]$SpeedtestPlanifie
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,6 +113,11 @@ function Write-ToolLog {
     try {
         $line = '{0} : {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
         Add-Content -LiteralPath $script:logFile -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+        $info = New-Object System.IO.FileInfo($script:logFile)
+        if ($info.Exists -and $info.Length -gt 1048576) {
+            $tail = @(Get-Content -LiteralPath $script:logFile -Tail 500 -ErrorAction SilentlyContinue)
+            [System.IO.File]::WriteAllLines($script:logFile, [string[]]$tail, (New-Object System.Text.UTF8Encoding($false)))
+        }
     } catch { }
 }
 
@@ -1121,6 +1127,626 @@ function Save-AppConfig {
 }
 
 # ---------------------------------------------------------------------------
+#  Données locales : journal de mesures, relevés, format CSV commun
+# ---------------------------------------------------------------------------
+$script:dataDir      = Join-Path $env:APPDATA 'OutilMemoireReseau'
+$script:journalFile  = Join-Path $script:dataDir 'journal.json'
+$script:snapshotFile = Join-Path $script:dataDir 'snapshots.json'
+$script:journal      = New-Object System.Collections.ArrayList
+$script:journalMax   = 5000
+$script:csvCulture   = [System.Globalization.CultureInfo]::InvariantCulture
+$script:csvHeader    = 'date;source;ram_percent;latence_ms;debit_mbps'
+$script:lanDevices   = New-Object System.Collections.ArrayList
+
+function Ensure-DataDir {
+    try {
+        if (-not (Test-Path -LiteralPath $script:dataDir)) {
+            New-Item -ItemType Directory -Path $script:dataDir -Force | Out-Null
+        }
+    } catch {
+        Write-ToolLog "Dossier de donnees non cree : $($_.Exception.Message)"
+    }
+}
+
+function Format-CsvValue {
+    param($Value, [string]$Format = '0.0')
+    if ($null -eq $Value) { return '' }
+    if ([string]$Value -eq '') { return '' }
+    try {
+        return ([double]$Value).ToString($Format, $script:csvCulture)
+    } catch {
+        return ''
+    }
+}
+
+function Load-Journal {
+    $script:journal.Clear()
+    try {
+        if (-not (Test-Path -LiteralPath $script:journalFile)) { return }
+        $raw = Get-Content -LiteralPath $script:journalFile -Raw -Encoding UTF8
+        if (-not $raw) { return }
+        foreach ($item in @($raw | ConvertFrom-Json)) {
+            if ($item) { [void]$script:journal.Add($item) }
+        }
+    } catch {
+        Write-ToolLog "Journal illisible : $($_.Exception.Message)"
+    }
+    while ($script:journal.Count -gt $script:journalMax) { $script:journal.RemoveAt(0) }
+}
+
+function Save-Journal {
+    try {
+        Ensure-DataDir
+        $json = '[]'
+        if ($script:journal.Count -eq 1) {
+            $json = '[' + ($script:journal[0] | ConvertTo-Json -Depth 4) + ']'
+        } elseif ($script:journal.Count -gt 1) {
+            $json = @($script:journal) | ConvertTo-Json -Depth 4
+        }
+        [System.IO.File]::WriteAllText($script:journalFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Write-ToolLog "Journal non enregistre : $($_.Exception.Message)"
+    }
+}
+
+function Add-MeasureSample {
+    try {
+        $snap = Get-MemorySnapshot
+        $cpuLoad = $null
+        try {
+            $now = Get-Date
+            $totalCpu = 0.0
+            foreach ($proc in (Get-Process -ErrorAction SilentlyContinue)) {
+                if ($null -ne $proc.CPU) { $totalCpu += [double]$proc.CPU }
+            }
+            if ($null -ne $script:lastCpuSeconds -and $script:lastCpuStamp) {
+                $elapsed = ($now - $script:lastCpuStamp).TotalSeconds
+                if ($elapsed -gt 1) {
+                    $load = ((($totalCpu - [double]$script:lastCpuSeconds) / ($elapsed * [Environment]::ProcessorCount)) * 100)
+                    if ($load -lt 0) { $load = 0 }
+                    if ($load -gt 100) { $load = 100 }
+                    $cpuLoad = [int][math]::Round($load, 0)
+                }
+            }
+            $script:lastCpuSeconds = $totalCpu
+            $script:lastCpuStamp = $now
+        } catch { $cpuLoad = $null }
+        $diskFree = 0.0
+        try {
+            $drive = New-Object System.IO.DriveInfo('C')
+            $diskFree = [math]::Round(($drive.AvailableFreeSpace / 1GB), 1)
+        } catch { $diskFree = 0.0 }
+        $temp = $null
+        try { $temp = Get-CpuTemperature } catch { $temp = $null }
+        $latency = $null
+        try {
+            $ping = New-Object System.Net.NetworkInformation.Ping
+            try {
+                $reply = $ping.Send('1.1.1.1', 800)
+                if ($reply -and $reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
+                    $latency = [int]$reply.RoundtripTime
+                }
+            } finally {
+                $ping.Dispose()
+            }
+        } catch { }
+        [void]$script:journal.Add([pscustomobject]@{
+            t        = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+            source   = 'pc'
+            cpu      = $cpuLoad
+            ram      = [double]$snap.Percent
+            temp     = $temp
+            diskFree = [double]$diskFree
+            latency  = $latency
+            debit    = $null
+        })
+        while ($script:journal.Count -gt $script:journalMax) { $script:journal.RemoveAt(0) }
+        Save-Journal
+    } catch {
+        Write-ToolLog "Echantillon non enregistre : $($_.Exception.Message)"
+    }
+}
+
+function Export-MeasuresCsv {
+    param([string]$Path)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add($script:csvHeader)
+    foreach ($entry in @($script:journal)) {
+        $source = 'pc'
+        if ($entry.source) { $source = [string]$entry.source }
+        $dateText = [string]$entry.t
+        $lines.Add($dateText + ';' + $source + ';' + (Format-CsvValue $entry.ram '0.0') + ';' + (Format-CsvValue $entry.latency '0') + ';' + (Format-CsvValue $entry.debit '0.00'))
+    }
+    foreach ($entry in @($script:speedHistory)) {
+        if (-not $entry.Timestamp) { continue }
+        $lines.Add(([string]$entry.Timestamp) + ';pc;;' + (Format-CsvValue $entry.LatencyMs '0') + ';' + (Format-CsvValue $entry.DownloadMbps '0.00'))
+    }
+    [System.IO.File]::WriteAllLines($Path, [string[]]$lines, (New-Object System.Text.UTF8Encoding($true)))
+    return ($lines.Count - 1)
+}
+
+function Import-MeasuresCsv {
+    param([string]$Path)
+    $added = 0
+    $known = @{}
+    foreach ($entry in @($script:journal)) {
+        $key = ([string]$entry.t) + '|' + ([string]$entry.source)
+        $known[$key] = $true
+    }
+    $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8 -ErrorAction Stop)
+    foreach ($line in $lines) {
+        if ($null -eq $line) { continue }
+        $clean = ([string]$line).Trim().TrimStart([char]0xFEFF)
+        if ($clean -eq '') { continue }
+        $cells = @($clean.Split(';'))
+        if ($cells.Count -lt 4) { continue }
+        if ($cells[0].Trim() -eq 'date') { continue }
+        $parsed = [datetime]::MinValue
+        $ok = [datetime]::TryParseExact($cells[0].Trim(), 'dd/MM/yyyy HH:mm:ss', $script:csvCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)
+        if (-not $ok) { continue }
+        $source = 'android'
+        $ramText = ''
+        $latText = ''
+        $debText = ''
+        if ($cells.Count -ge 5) {
+            if ($cells[1].Trim() -ne '') { $source = $cells[1].Trim() }
+            $ramText = $cells[2].Trim()
+            $latText = $cells[3].Trim()
+            $debText = $cells[4].Trim()
+        } else {
+            $ramText = $cells[1].Trim()
+            $latText = $cells[2].Trim()
+            $debText = $cells[3].Trim()
+        }
+        $stamp = $parsed.ToString('yyyy-MM-dd HH:mm:ss')
+        $key = $stamp + '|' + $source
+        if ($known.ContainsKey($key)) { continue }
+        $known[$key] = $true
+        $ramValue = $null
+        $latValue = $null
+        $debValue = $null
+        if ($ramText -ne '') {
+            $number = 0.0
+            if ([double]::TryParse($ramText, [System.Globalization.NumberStyles]::Any, $script:csvCulture, [ref]$number)) { $ramValue = $number }
+        }
+        if ($latText -ne '') {
+            $integer = 0
+            if ([int]::TryParse($latText, [ref]$integer)) { $latValue = $integer }
+        }
+        if ($debText -ne '') {
+            $rate = 0.0
+            if ([double]::TryParse($debText, [System.Globalization.NumberStyles]::Any, $script:csvCulture, [ref]$rate)) { $debValue = $rate }
+        }
+        [void]$script:journal.Add([pscustomobject]@{
+            t        = $stamp
+            source   = $source
+            cpu      = $null
+            ram      = $ramValue
+            temp     = $null
+            diskFree = $null
+            latency  = $latValue
+            debit    = $debValue
+        })
+        $added++
+    }
+    if ($added -gt 0) {
+        $sorted = @($script:journal | Sort-Object -Property @{ Expression = { [string]$_.t } })
+        $script:journal.Clear()
+        foreach ($item in $sorted) { [void]$script:journal.Add($item) }
+        while ($script:journal.Count -gt $script:journalMax) { $script:journal.RemoveAt(0) }
+        Save-Journal
+    }
+    return $added
+}
+
+function Get-ChartSeries {
+    param([string]$Metric)
+    $result = New-Object System.Collections.Generic.List[double]
+    $entries = @($script:journal)
+    if ($entries.Count -eq 0) { return $result.ToArray() }
+    $from = [math]::Max(0, $entries.Count - 240)
+    for ($i = $from; $i -lt $entries.Count; $i++) {
+        $entry = $entries[$i]
+        $value = $null
+        if ($Metric -eq 'ram') { $value = $entry.ram }
+        elseif ($Metric -eq 'cpu') { $value = $entry.cpu }
+        elseif ($Metric -eq 'latency') { $value = $entry.latency }
+        elseif ($Metric -eq 'disk') { $value = $entry.diskFree }
+        if ($null -ne $value -and [string]$value -ne '') {
+            try { $result.Add([double]$value) } catch { }
+        }
+    }
+    return $result.ToArray()
+}
+
+function Draw-ChartPanel {
+    param(
+        [System.Drawing.Graphics]$Graphics,
+        [int]$Width,
+        [int]$Height,
+        [object[]]$Values,
+        [System.Drawing.Color]$Color,
+        [string]$Title = '',
+        [string]$Unit = '',
+        [string]$NumberFormat = '0.0'
+    )
+    if (-not $Graphics) { return }
+    if ($Width -le 20 -or $Height -le 20) { return }
+    $Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $Graphics.Clear($colPanel)
+    $padLeft = 54.0
+    $padRight = 8.0
+    $padTop = 22.0
+    $padBottom = 10.0
+    $usableW = $Width - $padLeft - $padRight
+    $usableH = $Height - $padTop - $padBottom
+    $titleFont = New-Object System.Drawing.Font('Segoe UI', 8)
+    $axisFont = New-Object System.Drawing.Font('Consolas', 7)
+    $textBrush = New-Object System.Drawing.SolidBrush($colMuted)
+    $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(46, 64, 96), 1)
+    try {
+        if ($Title -ne '') { $Graphics.DrawString($Title, $titleFont, $textBrush, [single]6, [single]3) }
+        if ($usableW -le 4 -or $usableH -le 4) { return }
+        for ($i = 0; $i -le 2; $i++) {
+            $gridY = $padTop + ($usableH * $i / 2.0)
+            $Graphics.DrawLine($gridPen, [single]$padLeft, [single]$gridY, [single]($padLeft + $usableW), [single]$gridY)
+        }
+        if ($null -eq $Values -or $Values.Count -eq 0) {
+            $Graphics.DrawString('aucune donnee', $axisFont, $textBrush, [single]($padLeft + 6), [single]($padTop + ($usableH / 2)))
+            return
+        }
+        $minimum = ($Values | Measure-Object -Minimum).Minimum
+        $maximum = ($Values | Measure-Object -Maximum).Maximum
+        if (($maximum - $minimum) -lt 0.001) {
+            $maximum = $minimum + 1
+        }
+        $maxText = ([double]$maximum).ToString($NumberFormat, $script:csvCulture) + $Unit
+        $minText = ([double]$minimum).ToString($NumberFormat, $script:csvCulture) + $Unit
+        $Graphics.DrawString($maxText, $axisFont, $textBrush, [single]2, [single]($padTop - 2))
+        $Graphics.DrawString($minText, $axisFont, $textBrush, [single]2, [single]($padTop + $usableH - 9))
+        $points = New-Object System.Collections.Generic.List[object]
+        $count = $Values.Count
+        for ($i = 0; $i -lt $count; $i++) {
+            if ($count -eq 1) { $x = $padLeft } else { $x = $padLeft + ($usableW * $i / ($count - 1)) }
+            $ratio = ([double]$Values[$i] - [double]$minimum) / ([double]$maximum - [double]$minimum)
+            $y = $padTop + $usableH - ($ratio * $usableH)
+            $points.Add((New-Object System.Drawing.PointF([single]$x, [single]$y)))
+        }
+        if ($points.Count -ge 2) {
+            $pen = New-Object System.Drawing.Pen($Color, 2)
+            try { $Graphics.DrawLines($pen, $points.ToArray()) } finally { $pen.Dispose() }
+        }
+        $lastPoint = $points[$points.Count - 1]
+        $dot = New-Object System.Drawing.SolidBrush($Color)
+        try { $Graphics.FillEllipse($dot, [single]($lastPoint.X - 3), [single]($lastPoint.Y - 3), 6, 6) } finally { $dot.Dispose() }
+    } finally {
+        $titleFont.Dispose()
+        $axisFont.Dispose()
+        $textBrush.Dispose()
+        $gridPen.Dispose()
+    }
+}
+
+function New-ChartPanel {
+    param(
+        [int]$X,
+        [int]$Y,
+        [int]$W,
+        [int]$H,
+        [string]$Title,
+        [string]$Unit,
+        [string]$Metric,
+        [System.Drawing.Color]$Color,
+        [string]$NumberFormat = '0.0'
+    )
+    $panel = New-Object System.Windows.Forms.Panel
+    $panel.Location = New-Object System.Drawing.Point($X, $Y)
+    $panel.Size = New-Object System.Drawing.Size($W, $H)
+    $panel.BackColor = $colPanel
+    $panel.Tag = @{ Metric = $Metric; Title = $Title; Unit = $Unit; Color = $Color; NumberFormat = $NumberFormat }
+    $panel.Add_Paint({
+        param($sender, $eventArgs)
+        $meta = $sender.Tag
+        if (-not $meta) { return }
+        $series = Get-ChartSeries -Metric $meta.Metric
+        Draw-ChartPanel -Graphics $eventArgs.Graphics -Width $sender.Width -Height $sender.Height -Values $series -Color $meta.Color -Title $meta.Title -Unit $meta.Unit -NumberFormat $meta.NumberFormat
+    })
+    return $panel
+}
+
+function Get-StoredSnapshot {
+    try {
+        if (-not (Test-Path -LiteralPath $script:snapshotFile)) { return $null }
+        $raw = Get-Content -LiteralPath $script:snapshotFile -Raw -Encoding UTF8
+        if (-not $raw) { return $null }
+        return ($raw | ConvertFrom-Json)
+    } catch {
+        Write-ToolLog "Releve illisible : $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function New-LiveSnapshot {
+    param([object[]]$Devices = $null)
+    $startup = @()
+    try { $startup = @(Get-StartupPrograms | ForEach-Object { ([string]$_.Name) + '|' + ([string]$_.Command) }) } catch { $startup = @() }
+    $ports = @()
+    try { $ports = @(Get-ListeningPorts -Count 60 | ForEach-Object { ([string]$_.Port) + '|' + ([string]$_.Address) + '|' + ([string]$_.Process) }) } catch { $ports = @() }
+    $deviceList = @()
+    if ($null -ne $Devices) { $deviceList = @($Devices) }
+    return [pscustomobject]@{
+        last    = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        startup = $startup
+        ports   = $ports
+        devices = $deviceList
+    }
+}
+
+function Save-StoredSnapshot {
+    param([object]$Snapshot)
+    try {
+        Ensure-DataDir
+        $json = ConvertTo-Json -InputObject $Snapshot -Depth 5
+        [System.IO.File]::WriteAllText($script:snapshotFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+        return $true
+    } catch {
+        Write-ToolLog "Releve non enregistre : $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Compare-Snapshot {
+    param($Old, $New)
+    $rows = New-Object System.Collections.ArrayList
+    if ($null -eq $Old) { return $rows.ToArray() }
+    $sections = @(
+        @{ Name = 'Demarrage'; Old = @($Old.startup); New = @($New.startup) },
+        @{ Name = 'Port en ecoute'; Old = @($Old.ports); New = @($New.ports) },
+        @{ Name = 'Appareil reseau'; Old = @($Old.devices); New = @($New.devices) }
+    )
+    foreach ($section in $sections) {
+        foreach ($item in $section.New) {
+            if ($section.Old -notcontains $item) {
+                [void]$rows.Add([pscustomobject]@{ Type = $section.Name; Change = 'Apparu'; Element = [string]$item })
+            }
+        }
+        foreach ($item in $section.Old) {
+            if ($section.New -notcontains $item) {
+                [void]$rows.Add([pscustomobject]@{ Type = $section.Name; Change = 'Disparu'; Element = [string]$item })
+            }
+        }
+    }
+    return $rows.ToArray()
+}
+
+function Get-ListeningText {
+    param($List)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $headers = @()
+    foreach ($column in $List.Columns) { $headers += [string]$column.Text }
+    $lines.Add(($headers -join "`t"))
+    foreach ($item in $List.Items) {
+        $cells = @([string]$item.Text)
+        foreach ($sub in $item.SubItems) {
+            if ($sub.Index -gt 0) { $cells += [string]$sub.Text }
+        }
+        $lines.Add(($cells -join "`t"))
+    }
+    return ($lines -join [Environment]::NewLine)
+}
+
+function Get-LanPrefix {
+    try {
+        foreach ($iface in (Get-NetworkInterfaces)) {
+            if ($iface.Address -and ([string]$iface.Address) -match '^\d{1,3}(\.\d{1,3}){3}$') {
+                $parts = ([string]$iface.Address).Split('.')
+                return ($parts[0] + '.' + $parts[1] + '.' + $parts[2])
+            }
+        }
+    } catch { }
+    return ''
+}
+
+function Test-LanPrefix {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    $clean = $Text.Trim()
+    if ($clean.Contains('/')) { $clean = $clean.Substring(0, $clean.IndexOf('/')) }
+    $parts = @($clean.Trim().Split('.'))
+    if ($parts.Count -ne 4) { return $null }
+    $values = @()
+    foreach ($part in $parts) {
+        $number = 0
+        if (-not [int]::TryParse($part.Trim(), [ref]$number)) { return $null }
+        if ($number -lt 0 -or $number -gt 255) { return $null }
+        $values += $number
+    }
+    if ($values[0] -eq 0) { return $null }
+    return ('{0}.{1}.{2}' -f $values[0], $values[1], $values[2])
+}
+
+function Get-HealthChecks {
+    $checks = New-Object System.Collections.ArrayList
+
+    $defender = [pscustomobject]@{ Label = 'Antivirus Microsoft Defender'; Ok = $null; Detail = 'indetermine' }
+    try {
+        $status = Get-MpComputerStatus -ErrorAction Stop
+        $defender.Ok = ([bool]$status.AntivirusEnabled -and [bool]$status.RealTimeProtectionEnabled)
+        if (-not $status.AntivirusEnabled) { $defender.Detail = 'antivirus desactive' }
+        elseif (-not $status.RealTimeProtectionEnabled) { $defender.Detail = 'protection en temps reel desactivee' }
+        else { $defender.Detail = 'actif, protection en temps reel active' }
+    } catch {
+        $defender.Detail = 'module Defender indisponible'
+    }
+    [void]$checks.Add($defender)
+
+    $firewall = [pscustomobject]@{ Label = 'Pare-feu Windows'; Ok = $null; Detail = 'indetermine' }
+    try {
+        $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
+        $off = @($profiles | Where-Object { -not $_.Enabled })
+        if ($off.Count -eq 0) {
+            $firewall.Ok = $true
+            $firewall.Detail = 'actif sur tous les profils'
+        } else {
+            $firewall.Ok = $false
+            $firewall.Detail = 'desactive : ' + (($off | ForEach-Object { $_.Name }) -join ', ')
+        }
+    } catch {
+        $firewall.Detail = 'lecture impossible'
+    }
+    [void]$checks.Add($firewall)
+
+    $reboot = [pscustomobject]@{ Label = 'Redemarrage en attente'; Ok = $true; Detail = 'aucun' }
+    $pending = @()
+    try {
+        if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending += 'composants Windows' }
+        if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending += 'Windows Update' }
+        $pfro = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
+        if ($pfro -and $pfro.PendingFileRenameOperations) { $pending += 'fichiers a remplacer' }
+    } catch { }
+    if ($pending.Count -gt 0) {
+        $reboot.Ok = $false
+        $reboot.Detail = 'demande : ' + ($pending -join ', ')
+    }
+    [void]$checks.Add($reboot)
+
+    $update = [pscustomobject]@{ Label = 'Derniere mise a jour'; Ok = $null; Detail = 'indetermine' }
+    try {
+        $hotfix = Get-HotFix -ErrorAction Stop | Sort-Object -Property InstalledOn -Descending | Select-Object -First 1
+        if ($hotfix -and $hotfix.InstalledOn) {
+            $age = [int]((Get-Date) - $hotfix.InstalledOn).TotalDays
+            $update.Ok = ($age -le 45)
+            $update.Detail = ('{0} · il y a {1} jour(s)' -f $hotfix.HotFixID, $age)
+        } else {
+            $update.Detail = 'date inconnue'
+        }
+    } catch {
+        $update.Detail = 'lecture impossible'
+    }
+    [void]$checks.Add($update)
+
+    $disk = [pscustomobject]@{ Label = 'Espace disque C:'; Ok = $null; Detail = 'indetermine' }
+    try {
+        $sys = Get-SystemSnapshot
+        if ($sys.DiskTotalGb -gt 0) {
+            $freePercent = [math]::Round((($sys.DiskFreeGb / $sys.DiskTotalGb) * 100), 1)
+            $disk.Ok = ($freePercent -ge 10)
+            $disk.Detail = ('{0} Go libres ({1} %)' -f $sys.DiskFreeGb, $freePercent)
+        } else {
+            $disk.Detail = 'disque non lu'
+        }
+    } catch {
+        $disk.Detail = 'lecture impossible'
+    }
+    [void]$checks.Add($disk)
+
+    $thermal = [pscustomobject]@{ Label = 'Temperature CPU'; Ok = $null; Detail = 'sonde indisponible' }
+    try {
+        $cpuTemp = Get-CpuTemperature
+        if ($null -ne $cpuTemp) {
+            $thermal.Ok = ([int]$cpuTemp -lt 85)
+            $thermal.Detail = "$cpuTemp °C"
+        }
+    } catch { }
+    [void]$checks.Add($thermal)
+
+    $pagefile = [pscustomobject]@{ Label = "Fichier d'echange"; Ok = $null; Detail = 'indetermine' }
+    try {
+        $pf = Get-PageFileUsage
+        if ($pf.AllocatedMb -gt 0) {
+            $ratio = [math]::Round((($pf.UsedMb / $pf.AllocatedMb) * 100), 1)
+            $pagefile.Ok = ($ratio -lt 90)
+            $pagefile.Detail = ('{0} % utilise ({1} / {2} Mo)' -f $ratio, $pf.UsedMb, $pf.AllocatedMb)
+        } else {
+            $pagefile.Detail = 'aucun fichier actif'
+        }
+    } catch {
+        $pagefile.Detail = 'lecture impossible'
+    }
+    [void]$checks.Add($pagefile)
+
+    return $checks.ToArray()
+}
+
+function Get-SpeedMedian {
+    param([int]$Days = 7)
+    $limit = (Get-Date).AddDays(-$Days)
+    $values = @()
+    $count = $script:speedHistory.Count
+    for ($i = 0; $i -lt $count - 1; $i++) {
+        $entry = $script:speedHistory[$i]
+        if (-not $entry.DownloadMbps) { continue }
+        if ([double]$entry.DownloadMbps -le 0) { continue }
+        $parsed = [datetime]::MinValue
+        $ok = [datetime]::TryParseExact([string]$entry.Timestamp, 'dd/MM/yyyy HH:mm:ss', $script:csvCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)
+        if (-not $ok) { continue }
+        if ($parsed -lt $limit) { continue }
+        $values += [double]$entry.DownloadMbps
+    }
+    if ($values.Count -lt 2) { return $null }
+    $sorted = @($values | Sort-Object)
+    $middle = [int][math]::Floor($sorted.Count / 2)
+    if (($sorted.Count % 2) -eq 1) { return [double]$sorted[$middle] }
+    return [math]::Round(((([double]$sorted[$middle - 1]) + ([double]$sorted[$middle])) / 2), 2)
+}
+
+function Get-SpeedtestTaskPresent {
+    try {
+        $task = Get-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -ErrorAction Stop
+        if ($task) { return $true }
+    } catch { }
+    try {
+        $null = & schtasks.exe /Query /TN 'OutilMemoireReseau-Speedtest' 2>$null
+        if ($LASTEXITCODE -eq 0) { return $true }
+    } catch { }
+    return $false
+}
+
+function Register-SpeedtestTask {
+    param([string]$Time)
+    $scriptPath = $PSCommandPath
+    if (-not $scriptPath) { $scriptPath = Join-Path $env:LOCALAPPDATA 'OutilMemoireReseau\OutilMemoireReseau.ps1' }
+    $hour = 9
+    $minute = 0
+    if ($Time -match '^(\d{1,2}):(\d{2})$') {
+        $hour = [int]$Matches[1]
+        $minute = [int]$Matches[2]
+    }
+    if ($hour -lt 0 -or $hour -gt 23) { $hour = 9 }
+    if ($minute -lt 0 -or $minute -gt 59) { $minute = 0 }
+    $timeText = '{0:00}:{1:00}' -f $hour, $minute
+    $argumentLine = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '" -SpeedtestPlanifie'
+    try {
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argumentLine
+        $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours($hour).AddMinutes($minute))
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+        Register-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -Action $action -Trigger $trigger -Settings $settings -Description 'Speedtest quotidien Outil Memoire, Reseau & Systeme' -Force -ErrorAction Stop | Out-Null
+        return $true
+    } catch {
+        Write-ToolLog "Tache planifiee (cmdlet) : $($_.Exception.Message)"
+    }
+    try {
+        $null = & schtasks.exe /Create /SC DAILY /TN 'OutilMemoireReseau-Speedtest' /TR $argumentLine /ST $timeText /F 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Unregister-SpeedtestTask {
+    try {
+        Unregister-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -Confirm:$false -ErrorAction Stop
+        return $true
+    } catch { }
+    try {
+        $null = & schtasks.exe /Delete /TN 'OutilMemoireReseau-Speedtest' /F 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+# ---------------------------------------------------------------------------
 #  Notification Windows (sans dépendance)
 # ---------------------------------------------------------------------------
 function Show-Toast {
@@ -1247,6 +1873,31 @@ function Export-DiagnosticPdf {
 # ---------------------------------------------------------------------------
 #  Modes sans interface
 # ---------------------------------------------------------------------------
+if ($SpeedtestPlanifie) {
+    try {
+        Load-SpeedHistory
+        $planned = Invoke-SpeedTest -Server 'Cloudflare' -TestMode 'Standard'
+        if ($planned.DownloadMbps -gt 0 -or $planned.UploadMbps -gt 0) {
+            $entry = [pscustomobject]@{
+                Timestamp    = (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')
+                DownloadMbps = $planned.DownloadMbps
+                UploadMbps   = $planned.UploadMbps
+                LatencyMs    = $planned.LatencyMs
+                Server       = $planned.Server
+                TestMode     = 'Planifie'
+            }
+            [void]$script:speedHistory.Add($entry)
+            Save-SpeedHistory
+            Write-ToolLog ('Speedtest planifie : {0} Mb/s / {1} Mb/s' -f $planned.DownloadMbps, $planned.UploadMbps)
+        } else {
+            Write-ToolLog ('Speedtest planifie sans resultat : ' + [string]$planned.Error)
+        }
+    } catch {
+        Write-ToolLog "Speedtest planifie en echec : $($_.Exception.Message)"
+    }
+    exit 0
+}
+
 if ($SelfTest) {
     '--- MEMOIRE ---'
     $snap = Get-MemorySnapshot
@@ -1480,18 +2131,22 @@ $subtitle = New-Label -Text 'Surveillance, libération de mémoire · adresse IP
 $form.Controls.Add($header)
 $form.Controls.Add($subtitle)
 
-$btnTabMem   = New-Button -Text 'Mémoire' -X 24 -Y 72 -Width 130 -Back $colAccent
-$btnTabNet   = New-Button -Text 'Réseau & IP' -X 162 -Y 72 -Width 130
-$btnTabSpeed = New-Button -Text 'Speedtest' -X 300 -Y 72 -Width 130
-$btnTabSys   = New-Button -Text 'Système' -X 438 -Y 72 -Width 130
-$btnTabPriv  = New-Button -Text 'Confidentialité' -X 576 -Y 72 -Width 150
-$btnTabDiag  = New-Button -Text 'Diagnostic' -X 734 -Y 72 -Width 130
+$btnTabMem   = New-Button -Text 'Mémoire' -X 24 -Y 72 -Width 108 -Back $colAccent
+$btnTabNet   = New-Button -Text 'Réseau & IP' -X 132 -Y 72 -Width 108
+$btnTabSpeed = New-Button -Text 'Speedtest' -X 240 -Y 72 -Width 108
+$btnTabSys   = New-Button -Text 'Système' -X 348 -Y 72 -Width 108
+$btnTabPriv  = New-Button -Text 'Confidentialité' -X 456 -Y 72 -Width 108
+$btnTabDiag  = New-Button -Text 'Diagnostic' -X 564 -Y 72 -Width 108
+$btnTabHist  = New-Button -Text 'Historique' -X 672 -Y 72 -Width 108
+$btnTabTrack = New-Button -Text 'Suivi' -X 780 -Y 72 -Width 108
 $form.Controls.Add($btnTabMem)
 $form.Controls.Add($btnTabNet)
 $form.Controls.Add($btnTabSpeed)
 $form.Controls.Add($btnTabSys)
 $form.Controls.Add($btnTabPriv)
 $form.Controls.Add($btnTabDiag)
+$form.Controls.Add($btnTabHist)
+$form.Controls.Add($btnTabTrack)
 
 $panelMem   = New-Object System.Windows.Forms.Panel
 $panelNet   = New-Object System.Windows.Forms.Panel
@@ -1499,7 +2154,9 @@ $panelSpeed = New-Object System.Windows.Forms.Panel
 $panelSys   = New-Object System.Windows.Forms.Panel
 $panelPriv  = New-Object System.Windows.Forms.Panel
 $panelDiag  = New-Object System.Windows.Forms.Panel
-foreach ($panel in @($panelMem, $panelNet, $panelSpeed, $panelSys, $panelPriv, $panelDiag)) {
+$panelHist  = New-Object System.Windows.Forms.Panel
+$panelTrack = New-Object System.Windows.Forms.Panel
+foreach ($panel in @($panelMem, $panelNet, $panelSpeed, $panelSys, $panelPriv, $panelDiag, $panelHist, $panelTrack)) {
     $panel.Location = New-Object System.Drawing.Point(12, 114)
     $panel.Size = New-Object System.Drawing.Size(920, 540)
     $panel.Anchor = 'Top,Left,Right,Bottom'
@@ -1511,6 +2168,8 @@ $panelSpeed.Visible = $false
 $panelSys.Visible = $false
 $panelPriv.Visible = $false
 $panelDiag.Visible = $false
+$panelHist.Visible = $false
+$panelTrack.Visible = $false
 
 # ------------------------------- Onglet Mémoire
 $lblPercent = New-Label -Text '-- %' -X 12 -Y 0 -Font $fontHuge -Color $colAccent
@@ -1591,7 +2250,10 @@ $panelMem.Controls.Add($btnTrimMem)
 $panelMem.Controls.Add($btnPurgeMem)
 $panelMem.Controls.Add($btnExportMem)
 
-$lblMemStatus = New-Label -Text 'Prêt.' -X 18 -Y 484 -Font $fontSmall -Color $colMuted -Width 870
+$btnLeakWatch  = New-Button -Text 'Surveiller 3 min' -X 16 -Y 482 -Width 200
+$panelMem.Controls.Add($btnLeakWatch)
+
+$lblMemStatus = New-Label -Text 'Prêt.' -X 18 -Y 518 -Font $fontSmall -Color $colMuted -Width 870
 $panelMem.Controls.Add($lblMemStatus)
 # ------------------------------- Onglet Réseau
 $lblIpCaption = New-Label -Text 'IP publique actuelle' -X 16 -Y 0 -Font $fontSmall -Color $colMuted
@@ -1664,7 +2326,7 @@ $panelNet.Controls.Add($lblNetStatus)
 $lblSpeedCaption = New-Label -Text 'Test de débit Internet' -X 16 -Y 0 -Font $fontSmall -Color $colMuted
 $panelSpeed.Controls.Add($lblSpeedCaption)
 
-$grpSpeedConfig = New-Group -Text 'Configuration' -X 14 -Y 30 -W 880 -H 80
+$grpSpeedConfig = New-Group -Text 'Configuration' -X 14 -Y 26 -W 880 -H 124
 $panelSpeed.Controls.Add($grpSpeedConfig)
 
 $lblSpeedServer = New-Label -Text 'Serveur' -X 18 -Y 20 -Font $fontSmall -Color $colMuted
@@ -1686,45 +2348,75 @@ $chkSpeedAutoSave.FlatStyle = 'Flat'
 $chkSpeedAutoSave.Checked = $true
 $grpSpeedConfig.Controls.Add($chkSpeedAutoSave)
 
-$grpSpeedResults = New-Group -Text 'Résultats' -X 14 -Y 120 -W 880 -H 140
+$chkSpeedDaily = New-Object System.Windows.Forms.CheckBox
+$chkSpeedDaily.Text = 'Test quotidien'
+$chkSpeedDaily.Location = New-Object System.Drawing.Point(18, 80)
+$chkSpeedDaily.Size = New-Object System.Drawing.Size(126, 24)
+$chkSpeedDaily.ForeColor = $colText
+$chkSpeedDaily.FlatStyle = 'Flat'
+$grpSpeedConfig.Controls.Add($chkSpeedDaily)
+
+$dtpSpeedTime = New-Object System.Windows.Forms.DateTimePicker
+$dtpSpeedTime.Format = 'Custom'
+$dtpSpeedTime.CustomFormat = 'HH:mm'
+$dtpSpeedTime.ShowUpDown = $true
+$dtpSpeedTime.Location = New-Object System.Drawing.Point(150, 80)
+$dtpSpeedTime.Size = New-Object System.Drawing.Size(76, 24)
+$dtpSpeedTime.Value = [datetime]::Today.AddHours(9)
+$dtpSpeedTime.BackColor = $colPanel
+$dtpSpeedTime.ForeColor = $colText
+$grpSpeedConfig.Controls.Add($dtpSpeedTime)
+
+$btnSpeedSchedule   = New-Button -Text 'Programmer' -X 238 -Y 76 -Width 130
+$btnSpeedUnschedule = New-Button -Text 'Retirer' -X 380 -Y 76 -Width 110
+$grpSpeedConfig.Controls.Add($btnSpeedSchedule)
+$grpSpeedConfig.Controls.Add($btnSpeedUnschedule)
+
+$lblSpeedTask = New-Label -Text 'Tâche planifiée : état inconnu' -X 504 -Y 82 -Font $fontSmall -Color $colMuted -Width 356
+$grpSpeedConfig.Controls.Add($lblSpeedTask)
+
+$grpSpeedResults = New-Group -Text 'Résultats' -X 14 -Y 156 -W 880 -H 150
 $panelSpeed.Controls.Add($grpSpeedResults)
 
-$lblSpeedDownload = New-Label -Text 'Téléchargement : -- Mb/s' -X 18 -Y 30 -Font $fontTitle -Color $colOk
+$lblSpeedDownload = New-Label -Text 'Téléchargement : -- Mb/s' -X 18 -Y 24 -Font $fontTitle -Color $colOk
 $grpSpeedResults.Controls.Add($lblSpeedDownload)
 
-$lblSpeedUpload = New-Label -Text 'Envoi : -- Mb/s' -X 18 -Y 70 -Font $fontTitle -Color $colAccent
+$lblSpeedUpload = New-Label -Text 'Envoi : -- Mb/s' -X 18 -Y 58 -Font $fontTitle -Color $colAccent
 $grpSpeedResults.Controls.Add($lblSpeedUpload)
 
-$lblSpeedLatency = New-Label -Text 'Latence : -- ms' -X 18 -Y 110 -Font $fontNormal -Color $colText
+$lblSpeedLatency = New-Label -Text 'Latence : -- ms' -X 18 -Y 92 -Font $fontNormal -Color $colText
 $grpSpeedResults.Controls.Add($lblSpeedLatency)
 
-$lblSpeedServerUsed = New-Label -Text 'Serveur : --' -X 300 -Y 110 -Font $fontNormal -Color $colMuted
+$lblSpeedServerUsed = New-Label -Text 'Serveur : --' -X 300 -Y 92 -Font $fontNormal -Color $colMuted
 $grpSpeedResults.Controls.Add($lblSpeedServerUsed)
 
-$btnRunSpeedTest     = New-Button -Text 'Lancer le Speedtest' -X 18 -Y 275 -Width 220 -Back $colAccent
-$btnSpeedSave        = New-Button -Text 'Enregistrer (TXT)' -X 250 -Y 275 -Width 160
-$btnSpeedExportJson  = New-Button -Text 'Exporter JSON' -X 420 -Y 275 -Width 140
-$btnSpeedExportCsv   = New-Button -Text 'Exporter CSV' -X 570 -Y 275 -Width 140
-$btnSpeedClearHistory = New-Button -Text "Effacer l'historique" -X 720 -Y 275 -Width 160 -Back $colWarn
+$lblSpeedAlert = New-Label -Text '' -X 18 -Y 120 -Font $fontSmall -Color $colWarn -Width 844
+$grpSpeedResults.Controls.Add($lblSpeedAlert)
+
+$btnRunSpeedTest     = New-Button -Text 'Lancer le Speedtest' -X 18 -Y 314 -Width 220 -Back $colAccent
+$btnSpeedSave        = New-Button -Text 'Enregistrer (TXT)' -X 250 -Y 314 -Width 160
+$btnSpeedExportJson  = New-Button -Text 'Exporter JSON' -X 420 -Y 314 -Width 140
+$btnSpeedExportCsv   = New-Button -Text 'Exporter CSV' -X 570 -Y 314 -Width 140
+$btnSpeedClearHistory = New-Button -Text "Effacer l'historique" -X 720 -Y 314 -Width 160 -Back $colWarn
 $panelSpeed.Controls.Add($btnRunSpeedTest)
 $panelSpeed.Controls.Add($btnSpeedSave)
 $panelSpeed.Controls.Add($btnSpeedExportJson)
 $panelSpeed.Controls.Add($btnSpeedExportCsv)
 $panelSpeed.Controls.Add($btnSpeedClearHistory)
 
-$grpSpeedProgress = New-Group -Text 'Progression' -X 14 -Y 315 -W 880 -H 70
+$grpSpeedProgress = New-Group -Text 'Progression' -X 14 -Y 350 -W 880 -H 64
 $panelSpeed.Controls.Add($grpSpeedProgress)
 
-$lblSpeedProgressText = New-Label -Text 'En attente...' -X 18 -Y 20 -Font $fontNormal -Color $colText
+$lblSpeedProgressText = New-Label -Text 'En attente...' -X 18 -Y 16 -Font $fontNormal -Color $colText
 $grpSpeedProgress.Controls.Add($lblSpeedProgressText)
 
 $barSpeedProgress = New-Object System.Windows.Forms.ProgressBar
-$barSpeedProgress.Location = New-Object System.Drawing.Point(18, 44)
-$barSpeedProgress.Size = New-Object System.Drawing.Size(850, 20)
+$barSpeedProgress.Location = New-Object System.Drawing.Point(18, 38)
+$barSpeedProgress.Size = New-Object System.Drawing.Size(850, 18)
 $barSpeedProgress.Style = 'Continuous'
 $grpSpeedProgress.Controls.Add($barSpeedProgress)
 
-$grpSpeedHistory = New-Group -Text 'Historique des tests' -X 14 -Y 392 -W 880 -H 118
+$grpSpeedHistory = New-Group -Text 'Historique des tests' -X 14 -Y 420 -W 880 -H 94
 $panelSpeed.Controls.Add($grpSpeedHistory)
 
 $lstSpeedHistory = New-ListView
@@ -1735,11 +2427,11 @@ $lstSpeedHistory = New-ListView
 [void]$lstSpeedHistory.Columns.Add('Serveur', 130)
 [void]$lstSpeedHistory.Columns.Add('Mode', 80)
 $lstSpeedHistory.Dock = 'None'
-$lstSpeedHistory.Location = New-Object System.Drawing.Point(14, 30)
-$lstSpeedHistory.Size = New-Object System.Drawing.Size(850, 80)
+$lstSpeedHistory.Location = New-Object System.Drawing.Point(14, 24)
+$lstSpeedHistory.Size = New-Object System.Drawing.Size(850, 62)
 $grpSpeedHistory.Controls.Add($lstSpeedHistory)
 
-$lblSpeedStatus = New-Label -Text "Prêt. Choisissez un serveur et un mode, puis cliquez sur 'Lancer le Speedtest'." -X 18 -Y 514 -Font $fontSmall -Color $colMuted -Width 870
+$lblSpeedStatus = New-Label -Text "Prêt. Choisissez un serveur et un mode, puis cliquez sur 'Lancer le Speedtest'." -X 18 -Y 516 -Font $fontSmall -Color $colMuted -Width 870
 $panelSpeed.Controls.Add($lblSpeedStatus)
 # ------------------------------- Onglet Système
 $lblSysCpu    = New-Label -Text 'Processeur : --' -X 18 -Y 10 -Font $fontNormal -Color $colText
@@ -1880,25 +2572,120 @@ $lblDiagWifiSignal = New-Label -Text 'Signal : --' -X 18 -Y 58 -Font $fontNormal
 $grpDiagWifi.Controls.Add($lblDiagWifiSsid)
 $grpDiagWifi.Controls.Add($lblDiagWifiSignal)
 
-$grpDiagChart = New-Group -Text 'Historique mémoire (60 s)' -X 14 -Y 240 -W 880 -H 200
+$grpDiagChart = New-Group -Text 'Historique mémoire (60 s)' -X 14 -Y 240 -W 880 -H 110
 $panelDiag.Controls.Add($grpDiagChart)
 
 $chartPanel = New-Object System.Windows.Forms.PictureBox
 $chartPanel.Location = New-Object System.Drawing.Point(10, 24)
-$chartPanel.Size = New-Object System.Drawing.Size(860, 168)
+$chartPanel.Size = New-Object System.Drawing.Size(860, 78)
 $chartPanel.BackColor = $colPanel
 $chartPanel.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Normal
 $grpDiagChart.Controls.Add($chartPanel)
 
-$btnDiagAnalyze   = New-Button -Text 'Analyse complète' -X 14 -Y 450 -Width 200 -Back $colAccent
-$btnDiagExport    = New-Button -Text 'Exporter le diagnostic' -X 224 -Y 450 -Width 220
-$btnDiagExportPdf = New-Button -Text 'Exporter PDF' -X 454 -Y 450 -Width 160 -Back $colOk
+$grpDiagHealth = New-Group -Text 'Contrôles de santé' -X 14 -Y 358 -W 880 -H 118
+$panelDiag.Controls.Add($grpDiagHealth)
+
+$lstDiagHealth = New-ListView
+[void]$lstDiagHealth.Columns.Add('Contrôle', 330)
+[void]$lstDiagHealth.Columns.Add('État', 500)
+$lstDiagHealth.Dock = 'None'
+$lstDiagHealth.Location = New-Object System.Drawing.Point(10, 20)
+$lstDiagHealth.Size = New-Object System.Drawing.Size(860, 86)
+$grpDiagHealth.Controls.Add($lstDiagHealth)
+
+$btnDiagAnalyze   = New-Button -Text 'Analyse complète' -X 14 -Y 482 -Width 200 -Back $colAccent
+$btnDiagExport    = New-Button -Text 'Exporter le diagnostic' -X 224 -Y 482 -Width 220
+$btnDiagExportPdf = New-Button -Text 'Exporter PDF' -X 454 -Y 482 -Width 160 -Back $colOk
 $panelDiag.Controls.Add($btnDiagAnalyze)
 $panelDiag.Controls.Add($btnDiagExport)
 $panelDiag.Controls.Add($btnDiagExportPdf)
 
-$lblDiagStatus = New-Label -Text 'Prêt.' -X 18 -Y 490 -Font $fontSmall -Color $colMuted -Width 870
+$lblDiagStatus = New-Label -Text 'Prêt.' -X 18 -Y 518 -Font $fontSmall -Color $colMuted -Width 870
 $panelDiag.Controls.Add($lblDiagStatus)
+
+# ------------------------------- Onglet Historique
+$grpHistCharts = New-Group -Text 'Courbes' -X 14 -Y 4 -W 880 -H 366
+$panelHist.Controls.Add($grpHistCharts)
+
+$histRamPanel  = New-ChartPanel -X 10 -Y 22 -W 430 -H 160 -Title 'RAM utilisée' -Unit ' %' -Metric 'ram' -Color $colAccent -NumberFormat '0.0'
+$histCpuPanel  = New-ChartPanel -X 444 -Y 22 -W 430 -H 160 -Title 'CPU' -Unit ' %' -Metric 'cpu' -Color $colOk -NumberFormat '0.0'
+$histLatPanel  = New-ChartPanel -X 10 -Y 190 -W 430 -H 160 -Title 'Latence (1.1.1.1)' -Unit ' ms' -Metric 'latency' -Color $colWarn -NumberFormat '0'
+$histDiskPanel = New-ChartPanel -X 444 -Y 190 -W 430 -H 160 -Title 'Disque C: libre' -Unit ' Go' -Metric 'disk' -Color $colMuted -NumberFormat '0.0'
+$grpHistCharts.Controls.Add($histRamPanel)
+$grpHistCharts.Controls.Add($histCpuPanel)
+$grpHistCharts.Controls.Add($histLatPanel)
+$grpHistCharts.Controls.Add($histDiskPanel)
+
+$grpHistDetail = New-Group -Text 'Détail' -X 14 -Y 374 -W 880 -H 100
+$panelHist.Controls.Add($grpHistDetail)
+
+$lblHistDetail = New-Label -Text 'Aucun relevé pour le moment.' -X 16 -Y 20 -Font $fontSmall -Color $colText -Width 848
+$lblHistDetail.Size = New-Object System.Drawing.Size(848, 70)
+$grpHistDetail.Controls.Add($lblHistDetail)
+
+$btnHistExport = New-Button -Text 'Exporter CSV' -X 16 -Y 482 -Width 190 -Back $colAccent
+$btnHistImport = New-Button -Text 'Importer un CSV Android' -X 216 -Y 482 -Width 230
+$btnHistClear  = New-Button -Text 'Effacer le journal' -X 456 -Y 482 -Width 180 -Back $colWarn
+$panelHist.Controls.Add($btnHistExport)
+$panelHist.Controls.Add($btnHistImport)
+$panelHist.Controls.Add($btnHistClear)
+
+$lblHistStatus = New-Label -Text 'Prêt.' -X 656 -Y 488 -Font $fontSmall -Color $colMuted -Width 250
+$panelHist.Controls.Add($lblHistStatus)
+
+# ------------------------------- Onglet Suivi
+$grpTrackChanges = New-Group -Text 'Changements depuis le dernier relevé' -X 14 -Y 4 -W 880 -H 202
+$panelTrack.Controls.Add($grpTrackChanges)
+
+$lstChanges = New-ListView
+[void]$lstChanges.Columns.Add('Type', 160)
+[void]$lstChanges.Columns.Add('Changement', 110)
+[void]$lstChanges.Columns.Add('Élément', 570)
+$lstChanges.Dock = 'None'
+$lstChanges.Location = New-Object System.Drawing.Point(10, 22)
+$lstChanges.Size = New-Object System.Drawing.Size(860, 108)
+$grpTrackChanges.Controls.Add($lstChanges)
+
+$btnChangesCompare = New-Button -Text 'Comparer au dernier relevé' -X 18 -Y 136 -Width 210 -Back $colAccent
+$btnChangesSave    = New-Button -Text 'Enregistrer ce relevé' -X 238 -Y 136 -Width 200
+$btnChangesCopy    = New-Button -Text 'Copier les changements' -X 448 -Y 136 -Width 190
+$grpTrackChanges.Controls.Add($btnChangesCompare)
+$grpTrackChanges.Controls.Add($btnChangesSave)
+$grpTrackChanges.Controls.Add($btnChangesCopy)
+
+$lblChangesStatus = New-Label -Text 'Aucun relevé enregistré.' -X 18 -Y 174 -Font $fontSmall -Color $colMuted -Width 848
+$grpTrackChanges.Controls.Add($lblChangesStatus)
+
+$grpTrackScan = New-Group -Text 'Scan du réseau local' -X 14 -Y 214 -W 880 -H 310
+$panelTrack.Controls.Add($grpTrackScan)
+
+$lblSubnet = New-Label -Text 'Sous-réseau (CIDR /24)' -X 18 -Y 18 -Font $fontSmall -Color $colMuted
+$grpTrackScan.Controls.Add($lblSubnet)
+
+$txtSubnet = New-TextBox -X 18 -Y 36 -W 180 -Text ''
+$grpTrackScan.Controls.Add($txtSubnet)
+
+$btnScanStart  = New-Button -Text 'Scanner' -X 208 -Y 34 -Width 120 -Back $colAccent
+$btnScanCancel = New-Button -Text 'Annuler' -X 336 -Y 34 -Width 110
+$btnScanCopy   = New-Button -Text 'Copier' -X 454 -Y 34 -Width 110
+$btnScanSave   = New-Button -Text 'Enregistrer le relevé' -X 572 -Y 34 -Width 200
+$btnScanCancel.Enabled = $false
+$grpTrackScan.Controls.Add($btnScanStart)
+$grpTrackScan.Controls.Add($btnScanCancel)
+$grpTrackScan.Controls.Add($btnScanCopy)
+$grpTrackScan.Controls.Add($btnScanSave)
+
+$lblScanStatus = New-Label -Text 'Prêt à balayer le réseau.' -X 18 -Y 76 -Font $fontSmall -Color $colMuted -Width 844
+$grpTrackScan.Controls.Add($lblScanStatus)
+
+$lstScanner = New-ListView
+[void]$lstScanner.Columns.Add('IP', 140)
+[void]$lstScanner.Columns.Add('Nom', 260)
+[void]$lstScanner.Columns.Add('Ports ouverts', 440)
+$lstScanner.Dock = 'None'
+$lstScanner.Location = New-Object System.Drawing.Point(10, 102)
+$lstScanner.Size = New-Object System.Drawing.Size(860, 194)
+$grpTrackScan.Controls.Add($lstScanner)
 # ---------------------------------------------------------------------------
 #  État interne
 # ---------------------------------------------------------------------------
@@ -1908,7 +2695,19 @@ $script:lastHistorySample = (Get-Date)
 $script:lastMemToast = (Get-Date).AddMinutes(-10)
 $script:memHistory = New-Object System.Collections.ArrayList
 $script:memHistoryMax = 60
-$script:chartBitmap = New-Object System.Drawing.Bitmap(860, 168)
+$script:chartBitmap = New-Object System.Drawing.Bitmap(860, 78)
+$script:leakTimer = $null
+$script:leakSamples = New-Object System.Collections.ArrayList
+$script:leakStart = $null
+$script:journalTimer = $null
+$script:lanTimer = $null
+$script:lanJob = $null
+$script:lanRunning = $false
+$script:liveSnapshot = $null
+$script:updatingTaskState = $false
+$script:lastCpuSeconds = $null
+$script:lastCpuStamp = $null
+$script:lanPorts = @(21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 548, 554, 631, 993, 995, 1433, 1883, 3306, 3389, 5000, 5432, 5900, 8080, 8443, 8888, 9090, 1900)
 
 $drawMemChart = {
     try {
@@ -2231,6 +3030,24 @@ $updateDiagnostics = {
             $lblDiagWifiSignal.Text = 'Signal : --'
         }
 
+        $checks = @(Get-HealthChecks)
+        $lstDiagHealth.BeginUpdate()
+        try {
+            $lstDiagHealth.Items.Clear()
+            foreach ($check in $checks) {
+                $label = '? ' + [string]$check.Label
+                $color = $colMuted
+                if ($check.Ok -eq $true) { $label = '✓ ' + [string]$check.Label; $color = $colOk }
+                elseif ($check.Ok -eq $false) { $label = '✗ ' + [string]$check.Label; $color = $colWarn }
+                $item = New-Object System.Windows.Forms.ListViewItem($label)
+                [void]$item.SubItems.Add([string]$check.Detail)
+                $item.ForeColor = $color
+                [void]$lstDiagHealth.Items.Add($item)
+            }
+        } finally {
+            $lstDiagHealth.EndUpdate()
+        }
+
         & $drawMemChart
         $lblDiagStatus.Text = "Analyse terminée à $(Get-Date -Format 'HH:mm:ss')."
     } catch {
@@ -2351,12 +3168,16 @@ $showTab = {
     $panelSys.Visible = ($which -eq 'sys')
     $panelPriv.Visible = ($which -eq 'priv')
     $panelDiag.Visible = ($which -eq 'diag')
+    $panelHist.Visible = ($which -eq 'hist')
+    $panelTrack.Visible = ($which -eq 'track')
     $btnTabMem.BackColor = $colPanel
     $btnTabNet.BackColor = $colPanel
     $btnTabSpeed.BackColor = $colPanel
     $btnTabSys.BackColor = $colPanel
     $btnTabPriv.BackColor = $colPanel
     $btnTabDiag.BackColor = $colPanel
+    $btnTabHist.BackColor = $colPanel
+    $btnTabTrack.BackColor = $colPanel
     if ($which -eq 'mem') {
         $btnTabMem.BackColor = $colAccent
         & $updateMemory
@@ -2367,6 +3188,7 @@ $showTab = {
     }
     if ($which -eq 'speed') {
         $btnTabSpeed.BackColor = $colAccent
+        & $updateSpeedtestTaskState
     }
     if ($which -eq 'sys') {
         $btnTabSys.BackColor = $colAccent
@@ -2381,6 +3203,14 @@ $showTab = {
         & $updateDiagnostics
         & $drawMemChart
     }
+    if ($which -eq 'hist') {
+        $btnTabHist.BackColor = $colAccent
+        & $updateJournal
+    }
+    if ($which -eq 'track') {
+        $btnTabTrack.BackColor = $colAccent
+        & $updateSnapshot
+    }
 }
 
 $btnTabMem.Add_Click({ & $showTab 'mem' })
@@ -2389,6 +3219,537 @@ $btnTabSpeed.Add_Click({ & $showTab 'speed' })
 $btnTabSys.Add_Click({ & $showTab 'sys' })
 $btnTabPriv.Add_Click({ & $showTab 'priv' })
 $btnTabDiag.Add_Click({ & $showTab 'diag' })
+$btnTabHist.Add_Click({ & $showTab 'hist' })
+$btnTabTrack.Add_Click({ & $showTab 'track' })
+
+# ---------------------------------------------------------------------------
+#  Journal : onglet Historique
+# ---------------------------------------------------------------------------
+$updateJournal = {
+    try {
+        $count = $script:journal.Count
+        $lines = @()
+        if ($count -eq 0) {
+            $lines += "Aucun relevé pour le moment. Un échantillon est pris toutes les 60 s tant que l'outil est ouvert."
+        } else {
+            $first = $script:journal[0]
+            $last = $script:journal[$count - 1]
+            $lines += ('Relevés : {0}  ·  premier : {1}  ·  dernier : {2}' -f $count, $first.t, $last.t)
+            $ramSeries = Get-ChartSeries -Metric 'ram'
+            if ($ramSeries.Count -gt 0) {
+                $lines += ('RAM : dernière {0:0.0} % · moyenne {1:0.0} % · maximum {2:0.0} %' -f $ramSeries[$ramSeries.Count - 1], ($ramSeries | Measure-Object -Average).Average, ($ramSeries | Measure-Object -Maximum).Maximum)
+            }
+            $latSeries = Get-ChartSeries -Metric 'latency'
+            if ($latSeries.Count -gt 0) {
+                $lines += ('Latence : dernière {0:0} ms · moyenne {1:0} ms · maximum {2:0} ms' -f $latSeries[$latSeries.Count - 1], ($latSeries | Measure-Object -Average).Average, ($latSeries | Measure-Object -Maximum).Maximum)
+            }
+            $diskSeries = Get-ChartSeries -Metric 'disk'
+            if ($diskSeries.Count -gt 0) {
+                $lines += ('Disque C: libre : dernière {0:0.0} Go · minimum {1:0.0} Go' -f $diskSeries[$diskSeries.Count - 1], ($diskSeries | Measure-Object -Minimum).Minimum)
+            }
+        }
+        $script:lblHistDetail.Text = ($lines -join [Environment]::NewLine)
+        foreach ($chart in @($script:histRamPanel, $script:histCpuPanel, $script:histLatPanel, $script:histDiskPanel)) {
+            $chart.Invalidate()
+        }
+        $script:lblHistStatus.Text = ('Journal : {0} relevé(s).' -f $count)
+        $script:lblHistStatus.ForeColor = $colMuted
+    } catch {
+        $script:lblHistStatus.Text = "Lecture impossible : $($_.Exception.Message)"
+        $script:lblHistStatus.ForeColor = $colWarn
+    }
+}
+
+$btnHistExport.Add_Click({
+    try {
+        $dialog = New-Object System.Windows.Forms.SaveFileDialog
+        $dialog.Title = 'Exporter les relevés'
+        $dialog.Filter = 'Fichier CSV (*.csv)|*.csv|Tous les fichiers (*.*)|*.*'
+        $dialog.FileName = 'releves-' + (Get-Date -Format 'yyyyMMdd-HHmm') + '.csv'
+        $dialog.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+        if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $rows = Export-MeasuresCsv -Path $dialog.FileName
+        $script:lblHistStatus.Text = ('{0} ligne(s) exportée(s) : {1}' -f $rows, (Split-Path -Leaf $dialog.FileName))
+        $script:lblHistStatus.ForeColor = $colOk
+        Show-Toast -Title 'Relevés exportés' -Body ((Split-Path -Leaf $dialog.FileName) + "`n$rows ligne(s) sur le Bureau") -Icon Info
+    } catch {
+        $script:lblHistStatus.Text = "Export impossible : $($_.Exception.Message)"
+        $script:lblHistStatus.ForeColor = $colWarn
+    }
+})
+
+$btnHistImport.Add_Click({
+    try {
+        $dialog = New-Object System.Windows.Forms.OpenFileDialog
+        $dialog.Title = 'Importer un CSV Android'
+        $dialog.Filter = 'Fichier CSV (*.csv)|*.csv|Tous les fichiers (*.*)|*.*'
+        if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $added = Import-MeasuresCsv -Path $dialog.FileName
+        if ($added -gt 0) {
+            $script:lblHistStatus.Text = ('{0} relevé(s) importé(s).' -f $added)
+            $script:lblHistStatus.ForeColor = $colOk
+            & $updateJournal
+            Show-Toast -Title 'Relevés importés' -Body ('{0} ligne(s) ajoutée(s) au journal' -f $added) -Icon Info
+        } else {
+            $script:lblHistStatus.Text = 'Aucun relevé reconnu dans ce fichier.'
+            $script:lblHistStatus.ForeColor = $colWarn
+        }
+    } catch {
+        $script:lblHistStatus.Text = "Import impossible : $($_.Exception.Message)"
+        $script:lblHistStatus.ForeColor = $colWarn
+    }
+})
+
+$btnHistClear.Add_Click({
+    $answer = [System.Windows.Forms.MessageBox]::Show("Effacer tout le journal des mesures ?`n`nLes speedtests ne sont pas supprimés.", 'Confirmer', 'YesNo', 'Warning')
+    if ($answer -ne 'Yes') { return }
+    $script:journal.Clear()
+    Save-Journal
+    & $updateJournal
+    $script:lblHistStatus.Text = 'Journal effacé.'
+})
+
+# ---------------------------------------------------------------------------
+#  Suivi : changements et scan du réseau local
+# ---------------------------------------------------------------------------
+$updateSnapshot = {
+    try {
+        $stored = Get-StoredSnapshot
+        $devices = @()
+        if ($script:lanDevices.Count -gt 0) { $devices = @($script:lanDevices) }
+        elseif ($stored -and $stored.devices) { $devices = @($stored.devices) }
+        $script:liveSnapshot = New-LiveSnapshot -Devices $devices
+        $script:lstChanges.BeginUpdate()
+        try {
+            $script:lstChanges.Items.Clear()
+            if ($null -eq $stored) {
+                $script:lblChangesStatus.Text = "Premier relevé : utilisez « Enregistrer ce relevé » pour créer la référence."
+                $script:lblChangesStatus.ForeColor = $colMuted
+            } else {
+                $rows = @(Compare-Snapshot -Old $stored -New $script:liveSnapshot)
+                if ($rows.Count -eq 0) {
+                    $script:lblChangesStatus.Text = ("Aucun changement depuis le {0}." -f $stored.last)
+                    $script:lblChangesStatus.ForeColor = $colOk
+                } else {
+                    foreach ($row in $rows) {
+                        $item = New-Object System.Windows.Forms.ListViewItem([string]$row.Type)
+                        [void]$item.SubItems.Add([string]$row.Change)
+                        [void]$item.SubItems.Add([string]$row.Element)
+                        if ($row.Change -eq 'Apparu') { $item.ForeColor = $colWarn } else { $item.ForeColor = $colMuted }
+                        [void]$script:lstChanges.Items.Add($item)
+                    }
+                    $script:lblChangesStatus.Text = ('{0} changement(s) depuis le {1}.' -f $rows.Count, $stored.last)
+                    $script:lblChangesStatus.ForeColor = $colWarn
+                }
+            }
+        } finally {
+            $script:lstChanges.EndUpdate()
+        }
+    } catch {
+        $script:lblChangesStatus.Text = "Comparaison impossible : $($_.Exception.Message)"
+        $script:lblChangesStatus.ForeColor = $colWarn
+    }
+}
+
+$btnChangesCompare.Add_Click({ & $updateSnapshot })
+
+$btnChangesSave.Add_Click({
+    try {
+        $snapshot = New-LiveSnapshot -Devices @($script:lanDevices)
+        if (@($snapshot.devices).Count -eq 0) {
+            $stored = Get-StoredSnapshot
+            if ($stored -and $stored.devices) { $snapshot.devices = @($stored.devices) }
+        }
+        if (Save-StoredSnapshot -Snapshot $snapshot) {
+            $script:lblChangesStatus.Text = ('Relevé enregistré : {0} démarrage(s), {1} port(s), {2} appareil(s).' -f @($snapshot.startup).Count, @($snapshot.ports).Count, @($snapshot.devices).Count)
+            $script:lblChangesStatus.ForeColor = $colOk
+            & $updateSnapshot
+        } else {
+            $script:lblChangesStatus.Text = 'Enregistrement impossible.'
+            $script:lblChangesStatus.ForeColor = $colWarn
+        }
+    } catch {
+        $script:lblChangesStatus.Text = "Échec : $($_.Exception.Message)"
+        $script:lblChangesStatus.ForeColor = $colWarn
+    }
+})
+
+$btnChangesCopy.Add_Click({
+    try {
+        [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $script:lstChanges))
+        $script:lblChangesStatus.Text = 'Changements copiés.'
+        $script:lblChangesStatus.ForeColor = $colOk
+    } catch {
+        $script:lblChangesStatus.Text = 'Copie impossible.'
+    }
+})
+
+$script:stopLanScan = {
+    try {
+        if ($script:lanTimer) { $script:lanTimer.Stop() }
+        if ($script:lanJob) {
+            Stop-Job -Job $script:lanJob -ErrorAction SilentlyContinue
+            Remove-Job -Job $script:lanJob -Force -ErrorAction SilentlyContinue
+        }
+    } catch { }
+    $script:lanJob = $null
+    $script:lanRunning = $false
+    $script:btnScanStart.Enabled = $true
+    $script:btnScanCancel.Enabled = $false
+}
+
+$script:drainLanJob = {
+    if (-not $script:lanJob) { return }
+    try {
+        $output = @(Receive-Job -Job $script:lanJob -ErrorAction SilentlyContinue)
+        foreach ($item in $output) {
+            if ($null -eq $item) { continue }
+            if ($item.Kind -eq 'progress') {
+                $script:lblScanStatus.Text = ('Balayage {0}/{1} · {2} appareil(s)' -f $item.Done, $item.Total, $item.Found)
+            } elseif ($item.Kind -eq 'device') {
+                $entry = ([string]$item.Ip + '|' + [string]$item.Name)
+                if (-not ($script:lanDevices -contains $entry)) { [void]$script:lanDevices.Add($entry) }
+                $row = New-Object System.Windows.Forms.ListViewItem([string]$item.Ip)
+                [void]$row.SubItems.Add([string]$item.Name)
+                [void]$row.SubItems.Add([string]$item.Ports)
+                [void]$script:lstScanner.Items.Add($row)
+            }
+        }
+    } catch {
+        Write-ToolLog "Lecture du scan : $($_.Exception.Message)"
+    }
+    $state = ''
+    try { $state = [string]$script:lanJob.State } catch { $state = '' }
+    if ($state -eq 'Completed' -or $state -eq 'Failed' -or $state -eq 'Stopped') {
+        & $script:stopLanScan
+        if ($state -eq 'Completed') {
+            $script:lblScanStatus.Text = ('Scan terminé · {0} appareil(s) · {1}' -f $script:lstScanner.Items.Count, $script:txtSubnet.Text)
+            $script:lblScanStatus.ForeColor = $colOk
+        } else {
+            $script:lblScanStatus.Text = 'Scan interrompu.'
+            $script:lblScanStatus.ForeColor = $colWarn
+        }
+    }
+}
+
+$script:startLanScan = {
+    $prefix = Test-LanPrefix -Text $script:txtSubnet.Text
+    if (-not $prefix) {
+        $script:lblScanStatus.Text = 'Sous-réseau invalide. Exemple attendu : 192.168.1.0/24'
+        $script:lblScanStatus.ForeColor = $colWarn
+        return
+    }
+    if ($script:lanRunning) { return }
+    & $script:stopLanScan
+    $script:lstScanner.Items.Clear()
+    $script:lanDevices.Clear()
+    $script:lanRunning = $true
+    $script:btnScanStart.Enabled = $false
+    $script:btnScanCancel.Enabled = $true
+    $script:lblScanStatus.Text = "Balayage de $prefix.0/24 en cours..."
+    $script:lblScanStatus.ForeColor = $colMuted
+    $script:lanJob = Start-Job -ScriptBlock {
+        param([string]$Prefix, [int[]]$Ports, [int]$TimeoutMs)
+        $alive = New-Object System.Collections.ArrayList
+        $total = 254
+        for ($start = 1; $start -le $total; $start += 64) {
+            $pending = New-Object System.Collections.ArrayList
+            $last = [math]::Min($start + 63, $total)
+            for ($hostIndex = $start; $hostIndex -le $last; $hostIndex++) {
+                $address = $Prefix + '.' + $hostIndex
+                $ping = New-Object System.Net.NetworkInformation.Ping
+                try {
+                    $task = $ping.SendPingAsync($address, 800)
+                    [void]$pending.Add([pscustomobject]@{ Ip = $address; Ping = $ping; Task = $task })
+                } catch {
+                    try { $ping.Dispose() } catch { }
+                }
+            }
+            if ($pending.Count -gt 0) {
+                $tasks = New-Object 'System.Threading.Tasks.Task[]' $pending.Count
+                for ($i = 0; $i -lt $pending.Count; $i++) { $tasks[$i] = $pending[$i].Task }
+                try { [void][System.Threading.Tasks.Task]::WaitAll($tasks, 4000) } catch { }
+                foreach ($entry in $pending) {
+                    $present = $false
+                    try {
+                        if ($entry.Task.IsCompleted -and $entry.Task.Result.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $present = $true }
+                    } catch { }
+                    if ($present) { [void]$alive.Add($entry.Ip) }
+                    try { $entry.Ping.Dispose() } catch { }
+                }
+            }
+            Write-Output ([pscustomobject]@{ Kind = 'progress'; Done = $last; Total = $total; Found = $alive.Count })
+        }
+        foreach ($address in $alive) {
+            $open = New-Object System.Collections.ArrayList
+            $handles = New-Object System.Collections.ArrayList
+            $clients = New-Object System.Collections.ArrayList
+            foreach ($port in $Ports) {
+                $client = New-Object System.Net.Sockets.TcpClient
+                try {
+                    $async = $client.BeginConnect($address, $port, $null, $null)
+                    [void]$clients.Add([pscustomobject]@{ Port = $port; Client = $client })
+                    [void]$handles.Add($async.AsyncWaitHandle)
+                } catch {
+                    try { $client.Close() } catch { }
+                }
+            }
+            if ($handles.Count -gt 0) {
+                $deadline = [datetime]::UtcNow.AddMilliseconds(600)
+                while ([datetime]::UtcNow -lt $deadline) {
+                    $allReady = $true
+                    foreach ($handle in $handles) {
+                        if (-not $handle.WaitOne(0)) { $allReady = $false; break }
+                    }
+                    if ($allReady) { break }
+                    Start-Sleep -Milliseconds 20
+                }
+            }
+            foreach ($connection in $clients) {
+                try { if ($connection.Client.Connected) { [void]$open.Add([int]$connection.Port) } } catch { }
+                try { $connection.Client.Close() } catch { }
+            }
+            $name = ''
+            try {
+                $dns = [System.Net.Dns]::BeginGetHostEntry($address, $null, $null)
+                if ($dns.AsyncWaitHandle.WaitOne(600)) {
+                    $hostEntry = [System.Net.Dns]::EndGetHostEntry($dns)
+                    if ($hostEntry -and $hostEntry.HostName) { $name = [string]$hostEntry.HostName }
+                }
+            } catch { }
+            if ($name -eq $address) { $name = '' }
+            $portsText = 'aucun'
+            if ($open.Count -gt 0) { $portsText = (($open | Sort-Object) -join ', ') }
+            Write-Output ([pscustomobject]@{ Kind = 'device'; Ip = $address; Name = $name; Ports = $portsText })
+        }
+        Write-Output ([pscustomobject]@{ Kind = 'progress'; Done = $total; Total = $total; Found = $alive.Count })
+    } -ArgumentList $prefix, $script:lanPorts, 250
+    $script:lanTimer.Start()
+}
+
+$btnScanStart.Add_Click({ & $script:startLanScan })
+
+$btnScanCancel.Add_Click({ & $script:stopLanScan
+    $script:lblScanStatus.Text = 'Scan annulé.'
+    $script:lblScanStatus.ForeColor = $colWarn
+})
+
+$btnScanCopy.Add_Click({
+    try {
+        [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $script:lstScanner))
+        $script:lblScanStatus.Text = 'Résultats copiés.'
+        $script:lblScanStatus.ForeColor = $colOk
+    } catch {
+        $script:lblScanStatus.Text = 'Copie impossible.'
+    }
+})
+
+$btnScanSave.Add_Click({
+    try {
+        $devices = @($script:lanDevices)
+        if ($devices.Count -eq 0) {
+            $script:lblScanStatus.Text = 'Aucun appareil à enregistrer : lancez un scan.'
+            $script:lblScanStatus.ForeColor = $colWarn
+            return
+        }
+        $snapshot = New-LiveSnapshot -Devices $devices
+        if (Save-StoredSnapshot -Snapshot $snapshot) {
+            $script:lblScanStatus.Text = ('Relevé enregistré : {0} appareil(s).' -f $devices.Count)
+            $script:lblScanStatus.ForeColor = $colOk
+            & $updateSnapshot
+        } else {
+            $script:lblScanStatus.Text = "Le relevé n'a pas pu être écrit."
+            $script:lblScanStatus.ForeColor = $colWarn
+        }
+    } catch {
+        $script:lblScanStatus.Text = "Échec : $($_.Exception.Message)"
+        $script:lblScanStatus.ForeColor = $colWarn
+    }
+})
+
+# ---------------------------------------------------------------------------
+#  Surveillance des processus qui grossissent
+# ---------------------------------------------------------------------------
+$script:captureLeakSample = {
+    $sample = @{}
+    foreach ($proc in (Get-TopProcesses -Count 15)) {
+        $sample[[int]$proc.Id] = [pscustomobject]@{ Name = [string]$proc.Name; Memory = [double]$proc.Memory }
+    }
+    [void]$script:leakSamples.Add($sample)
+}
+
+$script:finishLeakWatch = {
+    try {
+        if ($script:leakSamples.Count -lt 2) {
+            $script:lblMemStatus.Text = "Pas assez d'échantillons pour conclure."
+            return
+        }
+        $first = $script:leakSamples[0]
+        $last = $script:leakSamples[$script:leakSamples.Count - 1]
+        $minutes = 3.0
+        if ($script:leakStart) {
+            $minutes = ((Get-Date) - $script:leakStart).TotalMinutes
+            if ($minutes -lt 0.5) { $minutes = 0.5 }
+        }
+        $rows = New-Object System.Collections.ArrayList
+        foreach ($key in $last.Keys) {
+            if (-not $first.ContainsKey($key)) { continue }
+            $delta = [double]$last[$key].Memory - [double]$first[$key].Memory
+            if ($delta -le 0) { continue }
+            [void]$rows.Add([pscustomobject]@{
+                Name  = [string]$last[$key].Name
+                Id    = [int]$key
+                Start = [double]$first[$key].Memory
+                End   = [double]$last[$key].Memory
+                Delta = $delta
+                Rate  = [math]::Round(($delta / $minutes), 2)
+            })
+        }
+        $sorted = @($rows | Sort-Object -Property Delta -Descending)
+
+        $dialog = New-Object System.Windows.Forms.Form
+        $dialog.Text = 'Processus qui grossissent'
+        $dialog.Size = New-Object System.Drawing.Size(800, 540)
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.BackColor = $colBg
+        $dialog.ForeColor = $colText
+        $dialog.Font = $fontNormal
+
+        $view = New-ListView
+        $view.Dock = 'None'
+        $view.Location = New-Object System.Drawing.Point(12, 12)
+        $view.Size = New-Object System.Drawing.Size(760, 400)
+        [void]$view.Columns.Add('Processus', 210)
+        [void]$view.Columns.Add('PID', 70)
+        [void]$view.Columns.Add('Début Mo', 90)
+        [void]$view.Columns.Add('Fin Mo', 90)
+        [void]$view.Columns.Add('Delta Mo', 90)
+        [void]$view.Columns.Add('Mo/min', 90)
+        foreach ($row in $sorted) {
+            $item = New-Object System.Windows.Forms.ListViewItem($row.Name)
+            [void]$item.SubItems.Add([string]$row.Id)
+            [void]$item.SubItems.Add(('{0:N0}' -f $row.Start))
+            [void]$item.SubItems.Add(('{0:N0}' -f $row.End))
+            [void]$item.SubItems.Add(('+{0:N0}' -f $row.Delta))
+            [void]$item.SubItems.Add(('+{0:N2}' -f $row.Rate))
+            $item.ForeColor = $colWarn
+            [void]$view.Items.Add($item)
+        }
+        $dialog.Controls.Add($view)
+
+        $summary = New-Label -Text '' -X 14 -Y 418 -Font $fontSmall -Color $colMuted -Width 760
+        $summary.Size = New-Object System.Drawing.Size(760, 34)
+        if ($sorted.Count -eq 0) {
+            $summary.Text = "Aucun processus n'a grossi pendant la surveillance."
+            $summary.ForeColor = $colOk
+        } else {
+            $top = $sorted[0]
+            $summary.Text = ('{0} processus ont grossi · le plus fort : {1} (+{2:N0} Mo sur la période, +{3:N0} Mo/min).' -f $sorted.Count, $top.Name, $top.Delta, $top.Rate)
+        }
+        $dialog.Controls.Add($summary)
+
+        $copy = New-Button -Text 'Copier le tableau' -X 14 -Y 458 -Width 190 -Back $colAccent
+        $copy.Tag = $view
+        $copy.Add_Click({ param($sender, $eventArgs)
+            try { [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $sender.Tag)) } catch { }
+        })
+        $close = New-Button -Text 'Fermer' -X 214 -Y 458 -Width 120
+        $close.Tag = $dialog
+        $close.Add_Click({ param($sender, $eventArgs) $sender.Tag.Close() })
+        $dialog.Controls.Add($copy)
+        $dialog.Controls.Add($close)
+        [void]$dialog.ShowDialog($form)
+        $script:lblMemStatus.Text = ('Surveillance terminée · {0} processus ont grossi.' -f $sorted.Count)
+    } catch {
+        Write-ToolLog "Resultat de surveillance : $($_.Exception.Message)"
+        $script:lblMemStatus.Text = "Surveillance impossible : $($_.Exception.Message)"
+    }
+}
+
+$btnLeakWatch.Add_Click({
+    if ($script:leakTimer -and $script:leakTimer.Enabled) {
+        $script:leakTimer.Stop()
+        $script:btnLeakWatch.Text = 'Surveiller 3 min'
+        & $script:finishLeakWatch
+        return
+    }
+    $script:leakSamples.Clear()
+    $script:leakStart = Get-Date
+    & $script:captureLeakSample
+    $script:leakTimer = New-Object System.Windows.Forms.Timer
+    $script:leakTimer.Interval = 5000
+    $script:leakTimer.Add_Tick({
+        try {
+            & $script:captureLeakSample
+            $elapsed = 0
+            if ($script:leakStart) { $elapsed = [int]((Get-Date) - $script:leakStart).TotalSeconds }
+            $script:lblMemStatus.Text = ('Surveillance : {0} s sur 180 · {1} échantillon(s).' -f $elapsed, $script:leakSamples.Count)
+            if ($elapsed -ge 180) {
+                $script:leakTimer.Stop()
+                $script:btnLeakWatch.Text = 'Surveiller 3 min'
+                & $script:finishLeakWatch
+            }
+        } catch {
+            Write-ToolLog "Surveillance : $($_.Exception.Message)"
+        }
+    })
+    $script:leakTimer.Start()
+    $script:btnLeakWatch.Text = 'Arrêter la surveillance'
+    $script:lblMemStatus.Text = 'Surveillance démarrée : un échantillon toutes les 5 s pendant 3 min.'
+})
+
+$updateSpeedtestTaskState = {
+    try {
+        $present = Get-SpeedtestTaskPresent
+        $script:updatingTaskState = $true
+        $script:chkSpeedDaily.Checked = $present
+        $script:updatingTaskState = $false
+        if ($present) {
+            $script:lblSpeedTask.Text = 'Tâche planifiée : active'
+            $script:lblSpeedTask.ForeColor = $colOk
+        } else {
+            $script:lblSpeedTask.Text = 'Tâche planifiée : aucune'
+            $script:lblSpeedTask.ForeColor = $colMuted
+        }
+    } catch { }
+}
+
+$btnSpeedSchedule.Add_Click({
+    $timeText = ([datetime]$script:dtpSpeedTime.Value).ToString('HH:mm')
+    if (Register-SpeedtestTask -Time $timeText) {
+        $script:lblSpeedTask.Text = "Test quotidien programmé à $timeText."
+        $script:lblSpeedTask.ForeColor = $colOk
+        & $updateSpeedtestTaskState
+    } else {
+        $script:lblSpeedTask.Text = 'Programmation impossible (droits ou Planificateur).'
+        $script:lblSpeedTask.ForeColor = $colWarn
+    }
+})
+
+$btnSpeedUnschedule.Add_Click({
+    if (Unregister-SpeedtestTask) {
+        $script:lblSpeedTask.Text = 'Tâche planifiée retirée.'
+        $script:lblSpeedTask.ForeColor = $colMuted
+        & $updateSpeedtestTaskState
+    } else {
+        $script:lblSpeedTask.Text = "Aucune tâche à retirer (ou refus du Planificateur)."
+        $script:lblSpeedTask.ForeColor = $colWarn
+    }
+})
+
+$chkSpeedDaily.Add_Click({
+    if ($script:updatingTaskState) { return }
+    if ($script:chkSpeedDaily.Checked) {
+        $timeText = ([datetime]$script:dtpSpeedTime.Value).ToString('HH:mm')
+        if (-not (Register-SpeedtestTask -Time $timeText)) {
+            $script:lblSpeedTask.Text = 'Programmation impossible.'
+            $script:lblSpeedTask.ForeColor = $colWarn
+        }
+    } else {
+        [void](Unregister-SpeedtestTask)
+    }
+    & $updateSpeedtestTaskState
+})
 
 # ---------------------------------------------------------------------------
 #  Speedtest : lancement et exports
@@ -2495,6 +3856,16 @@ $btnRunSpeedTest.Add_Click({
         [void]$script:speedHistory.Add($entry)
         if ($chkSpeedAutoSave.Checked) { Save-SpeedHistory }
         Update-SpeedHistoryList
+
+        $median = Get-SpeedMedian
+        if ($null -ne $median -and $result.DownloadMbps -gt 0 -and $result.DownloadMbps -lt ($median * 0.7)) {
+            $percent = [math]::Round((($result.DownloadMbps / $median) * 100), 0)
+            $lblSpeedAlert.Text = ('Débit en baisse : {0} Mb/s, soit {1} % de la médiane des 7 derniers jours ({2} Mb/s).' -f $result.DownloadMbps, $percent, $median)
+            $lblSpeedAlert.ForeColor = $colWarn
+            Show-Toast -Title 'Débit en baisse' -Body ('{0} Mb/s contre une médiane de {1} Mb/s sur 7 jours.' -f $result.DownloadMbps, $median) -Icon Warn
+        } else {
+            $lblSpeedAlert.Text = ''
+        }
     }
 
     $barSpeedProgress.Value = 100
@@ -2909,6 +4280,14 @@ function Get-DiagnosticLines {
     if ($null -ne $tp.RxMbps) { $lines.Add("Débit réseau : v $($tp.RxMbps) Mb/s · ^ $($tp.TxMbps) Mb/s") }
     if ($net.Ip) { $lines.Add("IP publique : $($net.Ip) · $($net.Provider) ($($net.Country))") }
     $lines.Add('')
+    $lines.Add('Contrôles de santé :')
+    foreach ($check in (Get-HealthChecks)) {
+        $mark = '[?]'
+        if ($check.Ok -eq $true) { $mark = '[OK]' }
+        elseif ($check.Ok -eq $false) { $mark = '[KO]' }
+        $lines.Add(('{0} {1} : {2}' -f $mark, $check.Label, $check.Detail))
+    }
+    $lines.Add('')
     $lines.Add('Historique mémoire (60 s) :')
     for ($i = 0; $i -lt $script:memHistory.Count; $i++) {
         $ts = (Get-Date).AddSeconds(-($script:memHistory.Count - 1 - $i)).ToString('HH:mm:ss')
@@ -2979,8 +4358,26 @@ $timer.Add_Tick({
     }
 })
 
+$journalTimer = New-Object System.Windows.Forms.Timer
+$journalTimer.Interval = 60000
+$journalTimer.Add_Tick({
+    try {
+        Add-MeasureSample
+        if ($panelHist.Visible) { & $updateJournal }
+    } catch {
+        Write-ToolLog "Journal : $($_.Exception.Message)"
+    }
+})
+
+$script:lanTimer = New-Object System.Windows.Forms.Timer
+$script:lanTimer.Interval = 300
+$script:lanTimer.Add_Tick({
+    try { & $script:drainLanJob } catch { Write-ToolLog "Scan : $($_.Exception.Message)" }
+})
+
 Load-SpeedHistory
 Update-SpeedHistoryList
+Load-Journal
 
 $savedConfig = Get-AppConfig
 if ($cmbInterval.Items.Count -gt $savedConfig.Interval) { $cmbInterval.SelectedIndex = $savedConfig.Interval }
@@ -2998,6 +4395,14 @@ $form.Add_Shown({
         }
         & $updateSystem
         $timer.Start()
+
+        $prefix = Get-LanPrefix
+        if ($prefix -and $txtSubnet.Text -eq '') { $txtSubnet.Text = $prefix + '.0/24' }
+        & $updateSpeedtestTaskState
+        & $updateSnapshot
+
+        Add-MeasureSample
+        $journalTimer.Start()
     } catch {
         Write-ToolLog "Démarrage : $($_.Exception.Message)"
     }
@@ -3005,6 +4410,9 @@ $form.Add_Shown({
 
 $form.Add_FormClosed({
     try { $timer.Stop() } catch { }
+    try { $journalTimer.Stop() } catch { }
+    try { if ($script:leakTimer) { $script:leakTimer.Stop() } } catch { }
+    try { if ($script:lanJob) { & $script:stopLanScan } } catch { }
 })
 
 try {
