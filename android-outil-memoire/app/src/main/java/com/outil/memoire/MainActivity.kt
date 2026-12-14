@@ -1,6 +1,7 @@
 package com.outil.memoire
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -88,4 +89,32 @@ class MainActivity : Activity() {
     }
 
     fun refresh() = show(current)
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_IMPORT_CSV) return
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+
+        Thread {
+            val text = try {
+                contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader -> reader.readText() } ?: ""
+            } catch (e: Exception) {
+                ""
+            }
+            val added = if (text.isBlank()) 0 else History.importCsv(this, text)
+            runOnUiThread {
+                lastImportMessage = if (added > 0) {
+                    "$added relevé(s) importé(s) depuis le fichier"
+                } else {
+                    "Aucun relevé reconnu dans ce fichier"
+                }
+                refresh()
+            }
+        }.start()
+    }
+
+    companion object {
+        const val REQUEST_IMPORT_CSV = 4101
+    }
 }

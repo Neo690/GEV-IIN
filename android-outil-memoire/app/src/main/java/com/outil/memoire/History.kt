@@ -16,14 +16,14 @@ data class Sample(
 
 /**
  * Historique local des mesures. Sauvegarde en JSON dans les SharedPreferences,
- * limité aux 120 derniers relevés. Les mesures proches (90 s) sont fusionnées
- * dans le même relevé pour garder une courbe lisible.
+ * limité aux 500 derniers relevés (assez large pour absorber un import venant de l'outil PC).
+ * Les mesures proches (90 s) sont fusionnées dans le même relevé pour garder une courbe lisible.
  */
 object History {
 
     private const val PREFS = "outil-memoire"
     private const val KEY = "releves"
-    private const val MAX = 120
+    private const val MAX = 500
     private const val MERGE_WINDOW_MS = 90_000L
 
     fun load(context: Context): List<Sample> {
@@ -63,6 +63,7 @@ object History {
             .edit()
             .putString(KEY, array.toString())
             .apply()
+        WidgetProvider.update(context)
     }
 
     private fun merge(context: Context, transform: (Sample) -> Sample) {
@@ -106,5 +107,64 @@ object History {
             builder.append(if (sample.down > 0.0) String.format(Locale.US, "%.2f", sample.down) else "").append('\n')
         }
         return builder.toString()
+    }
+
+    /**
+     * Format partagé avec l'outil PC : en-tête à 5 colonnes, séparateur ';'.
+     * date;source;ram_percent;latence_ms;debit_mbps
+     */
+    fun csvShared(context: Context): String {
+        val format = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.FRANCE)
+        val builder = StringBuilder("date;source;ram_percent;latence_ms;debit_mbps\n")
+        load(context).forEach { sample ->
+            builder.append(format.format(Date(sample.ts))).append(";android;")
+            builder.append(if (sample.ram > 0.0) String.format(Locale.US, "%.1f", sample.ram) else "").append(';')
+            builder.append(if (sample.latency > 0L) sample.latency.toString() else "").append(';')
+            builder.append(if (sample.down > 0.0) String.format(Locale.US, "%.2f", sample.down) else "").append('\n')
+        }
+        return builder.toString()
+    }
+
+    /**
+     * Fusionne un CSV exporté par l'outil PC (5 colonnes) ou par cette application (4 colonnes).
+     * Un relevé déjà présent (même date) n'est pas ajouté deux fois.
+     * Renvoie le nombre de relevés réellement ajoutés.
+     */
+    fun importCsv(context: Context, text: String): Int {
+        if (text.isBlank()) return 0
+        val format = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.FRANCE).apply { isLenient = false }
+        val merged = load(context).associateBy { it.ts }.toMutableMap()
+        var added = 0
+
+        text.removePrefix("\uFEFF").lines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isEmpty()) return@forEach
+            val cells = line.split(';')
+            if (cells.size < 4) return@forEach
+            if (cells[0].trim().equals("date", ignoreCase = true)) return@forEach
+            val date = try {
+                format.parse(cells[0].trim())
+            } catch (e: Exception) {
+                null
+            } ?: return@forEach
+
+            val offset = if (cells.size >= 5) 1 else 0
+            val ram = cells[offset + 1].trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+            val latency = cells[offset + 2].trim().toLongOrNull() ?: 0L
+            val down = cells[offset + 3].trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+
+            val stamp = date.time
+            if (merged.containsKey(stamp)) return@forEach
+            merged[stamp] = Sample(stamp, ram, latency, down)
+            added++
+        }
+
+        if (added == 0) return 0
+        val samples = merged.values.sortedBy { it.ts }.toMutableList()
+        while (samples.size > MAX) {
+            samples.removeAt(0)
+        }
+        save(context, samples)
+        return added
     }
 }

@@ -9,9 +9,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Résultat du dernier import CSV, affiché en haut de l'onglet Historique. */
+var lastImportMessage: String = ""
+
 fun MainActivity.historyTab(): View {
     val col = column()
     val samples = History.load(this)
+
+    if (lastImportMessage.isNotEmpty()) {
+        col.addView(card("Import", txt(lastImportMessage, 12f, C_MUTED)))
+    }
 
     if (samples.isEmpty()) {
         col.addView(card("Historique", column().apply {
@@ -68,8 +75,30 @@ fun MainActivity.historyTab(): View {
             feedback.text = "CSV prêt : ${csv.lines().size - 1} relevé(s)"
         }
     })
+    col.addView(action("Exporter au format partagé (CSV)") {
+        val csv = History.csvShared(this)
+        if (csv.lines().size <= 1) {
+            Toast.makeText(this, "Historique vide", Toast.LENGTH_SHORT).show()
+        } else {
+            val intent = Intent(Intent.ACTION_SEND)
+            intent.type = "text/csv"
+            intent.putExtra(Intent.EXTRA_SUBJECT, "Relevés Outil Mémoire & Réseau")
+            intent.putExtra(Intent.EXTRA_TEXT, csv)
+            startActivity(Intent.createChooser(intent, "Exporter les relevés"))
+            feedback.setTextColor(C_OK)
+            feedback.text = "${csv.lines().size - 1} relevé(s) exporté(s), format identique à l'outil PC"
+        }
+    })
+    col.addView(action("Importer un CSV") {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/*"
+        }
+        startActivityForResult(intent, MainActivity.REQUEST_IMPORT_CSV)
+    })
     col.addView(action("Effacer l'historique") {
         History.clear(this)
+        lastImportMessage = ""
         Toast.makeText(this, "Historique effacé", Toast.LENGTH_SHORT).show()
         refresh()
     })

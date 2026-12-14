@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="1"
+        android:text="OUTIL MÉMOIRE &amp; RÉSEAU"
+        android:textColor="#3B82F6"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_ram"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="4dp"
+        android:text="RAM —"
+        android:textColor="#E6EDF7"
+        android:textSize="17sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_latency"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Latence —"
+        android:textColor="#93A4BF"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_down"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Débit —"
+        android:textColor="#93A4BF"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/widget_time"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="4dp"
+        android:text="Aucun relevé"
+        android:textColor="#93A4BF"
+        android:textSize="9sp" />
+</LinearLayout>

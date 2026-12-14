@@ -3,6 +3,7 @@ package com.outil.memoire
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
@@ -109,8 +110,21 @@ fun MainActivity.scanTab(): View {
 
     // État affiché unique : la liste réellement rendue.
     val displayedDevices = mutableListOf<Device>()
+    // Appareils connus avant le scan, pour repérer les absents.
+    var previousDevices = listOf<Device>()
     var scanning = false
     val cancelled = AtomicBoolean(false)
+
+    val absentTitle = txt("Absents depuis ce scan (0)", 11f, C_ACCENT, bold = true).apply {
+        letterSpacing = 0.08f
+        setPadding(0, 0, 0, dp(6))
+    }
+    val absentBody = column()
+    val absentCard = card("", column().apply {
+        addView(absentTitle)
+        addView(absentBody)
+    })
+    absentCard.visibility = View.GONE
 
     val scanButton = action("Scanner le réseau local") {
         if (scanning) return@action
@@ -120,10 +134,13 @@ fun MainActivity.scanTab(): View {
             status.text = "Sous-réseau invalide. Exemple attendu : 192.168.1.0/24"
             return@action
         }
+        previousDevices = NetworkScanner.loadDevices(this, prefix)
         scanning = true
         cancelled.set(false)
         displayedDevices.clear()
         deviceList.removeAllViews()
+        absentBody.removeAllViews()
+        absentCard.visibility = View.GONE
         progress.progress = 0
         status.setTextColor(C_MUTED)
         status.text = "Scan en cours… 0/254"
@@ -170,6 +187,19 @@ fun MainActivity.scanTab(): View {
                     })
                 }
                 listTitle.text = "Appareils détectés (${shown.size})"
+
+                val absent = previousDevices.filter { prior -> shown.none { it.ip == prior.ip } }
+                absentBody.removeAllViews()
+                if (absent.isEmpty()) {
+                    absentCard.visibility = View.GONE
+                } else {
+                    absentTitle.text = "Absents depuis ce scan (${absent.size})"
+                    absent.forEach { prior ->
+                        val label = prior.customName.ifEmpty { prior.hostname }
+                        absentBody.addView(txt("${prior.ip} · $label", 12f, C_MUTED, mono = true))
+                    }
+                    absentCard.visibility = View.VISIBLE
+                }
             }
         }
     }
@@ -195,6 +225,24 @@ fun MainActivity.scanTab(): View {
         Toast.makeText(this, "${displayedDevices.size} appareil(s) copié(s)", Toast.LENGTH_SHORT).show()
     }
 
+    val csvButton = action("Partager le scan (CSV)") {
+        if (displayedDevices.isEmpty()) {
+            Toast.makeText(this, "Aucun résultat à partager", Toast.LENGTH_SHORT).show()
+            return@action
+        }
+        val builder = StringBuilder("ip;nom;ports\n")
+        displayedDevices.forEach { device ->
+            val name = device.customName.ifEmpty { device.hostname }.replace(';', ',').replace('\n', ' ')
+            builder.append(device.ip).append(';').append(name).append(';')
+            builder.append(device.openPorts.joinToString(" ")).append('\n')
+        }
+        val intent = Intent(Intent.ACTION_SEND)
+        intent.type = "text/csv"
+        intent.putExtra(Intent.EXTRA_SUBJECT, "Scan réseau local — ${input.text.toString().trim()}")
+        intent.putExtra(Intent.EXTRA_TEXT, builder.toString())
+        startActivity(Intent.createChooser(intent, "Partager le scan"))
+    }
+
     val body = column()
     body.addView(txt("Sous-réseau (CIDR /24)", 12f, C_MUTED).apply { setPadding(0, 0, 0, dp(4)) })
     body.addView(input)
@@ -203,7 +251,9 @@ fun MainActivity.scanTab(): View {
     body.addView(scanButton)
     body.addView(cancelButton)
     body.addView(copyButton)
+    body.addView(csvButton)
     body.addView(listCard)
+    body.addView(absentCard)
     body.addView(action("Actualiser") { refresh() })
 
     col.addView(card("Scan réseau local", body))
