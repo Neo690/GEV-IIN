@@ -1165,8 +1165,8 @@ function Load-Journal {
         if (-not (Test-Path -LiteralPath $script:journalFile)) { return }
         $raw = Get-Content -LiteralPath $script:journalFile -Raw -Encoding UTF8
         if (-not $raw) { return }
-        foreach ($item in @($raw | ConvertFrom-Json)) {
-            if ($item) { [void]$script:journal.Add($item) }
+        foreach ($item in ($raw | ConvertFrom-Json)) {
+            if ($item -and ($item.t -is [string]) -and $item.t) { [void]$script:journal.Add($item) }
         }
     } catch {
         Write-ToolLog "Journal illisible : $($_.Exception.Message)"
@@ -1177,12 +1177,12 @@ function Load-Journal {
 function Save-Journal {
     try {
         Ensure-DataDir
-        $json = '[]'
-        if ($script:journal.Count -eq 1) {
-            $json = '[' + ($script:journal[0] | ConvertTo-Json -Depth 4) + ']'
-        } elseif ($script:journal.Count -gt 1) {
-            $json = @($script:journal) | ConvertTo-Json -Depth 4
+        $parts = @()
+        foreach ($entry in $script:journal) {
+            if (-not $entry -or ($entry.t -isnot [string]) -or -not $entry.t) { continue }
+            $parts += (ConvertTo-Json -InputObject $entry -Depth 4)
         }
+        $json = '[' + ($parts -join ',') + ']'
         [System.IO.File]::WriteAllText($script:journalFile, $json, (New-Object System.Text.UTF8Encoding($false)))
     } catch {
         Write-ToolLog "Journal non enregistre : $($_.Exception.Message)"
@@ -1255,6 +1255,9 @@ function Export-MeasuresCsv {
         $source = 'pc'
         if ($entry.source) { $source = [string]$entry.source }
         $dateText = [string]$entry.t
+        try {
+            $dateText = ([datetime]::ParseExact([string]$entry.t, 'yyyy-MM-dd HH:mm:ss', $script:csvCulture)).ToString('dd/MM/yyyy HH:mm:ss', $script:csvCulture)
+        } catch { }
         $lines.Add($dateText + ';' + $source + ';' + (Format-CsvValue $entry.ram '0.0') + ';' + (Format-CsvValue $entry.latency '0') + ';' + (Format-CsvValue $entry.debit '0.00'))
     }
     foreach ($entry in @($script:speedHistory)) {
@@ -1344,14 +1347,11 @@ function Get-ChartSeries {
     $result = New-Object System.Collections.Generic.List[double]
     $entries = @($script:journal)
     if ($entries.Count -eq 0) { return $result.ToArray() }
+    $property = @{ ram = 'ram'; cpu = 'cpu'; latency = 'latency'; disk = 'diskFree' }[$Metric]
+    if (-not $property) { return $result.ToArray() }
     $from = [math]::Max(0, $entries.Count - 240)
     for ($i = $from; $i -lt $entries.Count; $i++) {
-        $entry = $entries[$i]
-        $value = $null
-        if ($Metric -eq 'ram') { $value = $entry.ram }
-        elseif ($Metric -eq 'cpu') { $value = $entry.cpu }
-        elseif ($Metric -eq 'latency') { $value = $entry.latency }
-        elseif ($Metric -eq 'disk') { $value = $entry.diskFree }
+        $value = $entries[$i].$property
         if ($null -ne $value -and [string]$value -ne '') {
             try { $result.Add([double]$value) } catch { }
         }
@@ -1517,6 +1517,16 @@ function Compare-Snapshot {
         }
     }
     return $rows.ToArray()
+}
+
+function Copy-ListToClipboard {
+    param($List)
+    try {
+        [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $List))
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Get-ListeningText {
@@ -1692,14 +1702,11 @@ function Get-SpeedMedian {
 
 function Get-SpeedtestTaskPresent {
     try {
-        $task = Get-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -ErrorAction Stop
-        if ($task) { return $true }
-    } catch { }
-    try {
         $null = & schtasks.exe /Query /TN 'OutilMemoireReseau-Speedtest' 2>$null
-        if ($LASTEXITCODE -eq 0) { return $true }
-    } catch { }
-    return $false
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
 
 function Register-SpeedtestTask {
@@ -1717,15 +1724,6 @@ function Register-SpeedtestTask {
     $timeText = '{0:00}:{1:00}' -f $hour, $minute
     $argumentLine = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '" -SpeedtestPlanifie'
     try {
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argumentLine
-        $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddHours($hour).AddMinutes($minute))
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
-        Register-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -Action $action -Trigger $trigger -Settings $settings -Description 'Speedtest quotidien Outil Memoire, Reseau & Systeme' -Force -ErrorAction Stop | Out-Null
-        return $true
-    } catch {
-        Write-ToolLog "Tache planifiee (cmdlet) : $($_.Exception.Message)"
-    }
-    try {
         $null = & schtasks.exe /Create /SC DAILY /TN 'OutilMemoireReseau-Speedtest' /TR $argumentLine /ST $timeText /F 2>$null
         return ($LASTEXITCODE -eq 0)
     } catch {
@@ -1734,10 +1732,6 @@ function Register-SpeedtestTask {
 }
 
 function Unregister-SpeedtestTask {
-    try {
-        Unregister-ScheduledTask -TaskName 'OutilMemoireReseau-Speedtest' -Confirm:$false -ErrorAction Stop
-        return $true
-    } catch { }
     try {
         $null = & schtasks.exe /Delete /TN 'OutilMemoireReseau-Speedtest' /F 2>$null
         return ($LASTEXITCODE -eq 0)
@@ -2349,7 +2343,7 @@ $chkSpeedAutoSave.Checked = $true
 $grpSpeedConfig.Controls.Add($chkSpeedAutoSave)
 
 $chkSpeedDaily = New-Object System.Windows.Forms.CheckBox
-$chkSpeedDaily.Text = 'Test quotidien'
+$chkSpeedDaily.Text = 'Test quotidien à'
 $chkSpeedDaily.Location = New-Object System.Drawing.Point(18, 80)
 $chkSpeedDaily.Size = New-Object System.Drawing.Size(126, 24)
 $chkSpeedDaily.ForeColor = $colText
@@ -2367,12 +2361,7 @@ $dtpSpeedTime.BackColor = $colPanel
 $dtpSpeedTime.ForeColor = $colText
 $grpSpeedConfig.Controls.Add($dtpSpeedTime)
 
-$btnSpeedSchedule   = New-Button -Text 'Programmer' -X 238 -Y 76 -Width 130
-$btnSpeedUnschedule = New-Button -Text 'Retirer' -X 380 -Y 76 -Width 110
-$grpSpeedConfig.Controls.Add($btnSpeedSchedule)
-$grpSpeedConfig.Controls.Add($btnSpeedUnschedule)
-
-$lblSpeedTask = New-Label -Text 'Tâche planifiée : état inconnu' -X 504 -Y 82 -Font $fontSmall -Color $colMuted -Width 356
+$lblSpeedTask = New-Label -Text 'Tâche planifiée : état inconnu' -X 238 -Y 82 -Font $fontSmall -Color $colMuted -Width 620
 $grpSpeedConfig.Controls.Add($lblSpeedTask)
 
 $grpSpeedResults = New-Group -Text 'Résultats' -X 14 -Y 156 -W 880 -H 150
@@ -2704,7 +2693,6 @@ $script:lanTimer = $null
 $script:lanJob = $null
 $script:lanRunning = $false
 $script:liveSnapshot = $null
-$script:updatingTaskState = $false
 $script:lastCpuSeconds = $null
 $script:lastCpuStamp = $null
 $script:lanPorts = @(21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 548, 554, 631, 993, 995, 1433, 1883, 3306, 3389, 5000, 5432, 5900, 8080, 8443, 8888, 9090, 1900)
@@ -3375,12 +3363,12 @@ $btnChangesSave.Add_Click({
 })
 
 $btnChangesCopy.Add_Click({
-    try {
-        [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $script:lstChanges))
+    if (Copy-ListToClipboard -List $script:lstChanges) {
         $script:lblChangesStatus.Text = 'Changements copiés.'
         $script:lblChangesStatus.ForeColor = $colOk
-    } catch {
+    } else {
         $script:lblChangesStatus.Text = 'Copie impossible.'
+        $script:lblChangesStatus.ForeColor = $colWarn
     }
 })
 
@@ -3482,28 +3470,21 @@ $script:startLanScan = {
         }
         foreach ($address in $alive) {
             $open = New-Object System.Collections.ArrayList
-            $handles = New-Object System.Collections.ArrayList
             $clients = New-Object System.Collections.ArrayList
+            $probes = New-Object System.Collections.ArrayList
             foreach ($port in $Ports) {
                 $client = New-Object System.Net.Sockets.TcpClient
                 try {
-                    $async = $client.BeginConnect($address, $port, $null, $null)
                     [void]$clients.Add([pscustomobject]@{ Port = $port; Client = $client })
-                    [void]$handles.Add($async.AsyncWaitHandle)
+                    [void]$probes.Add($client.ConnectAsync($address, $port))
                 } catch {
                     try { $client.Close() } catch { }
                 }
             }
-            if ($handles.Count -gt 0) {
-                $deadline = [datetime]::UtcNow.AddMilliseconds(600)
-                while ([datetime]::UtcNow -lt $deadline) {
-                    $allReady = $true
-                    foreach ($handle in $handles) {
-                        if (-not $handle.WaitOne(0)) { $allReady = $false; break }
-                    }
-                    if ($allReady) { break }
-                    Start-Sleep -Milliseconds 20
-                }
+            if ($probes.Count -gt 0) {
+                $tasks = New-Object 'System.Threading.Tasks.Task[]' $probes.Count
+                for ($i = 0; $i -lt $probes.Count; $i++) { $tasks[$i] = $probes[$i] }
+                try { [void][System.Threading.Tasks.Task]::WaitAll($tasks, 700) } catch { }
             }
             foreach ($connection in $clients) {
                 try { if ($connection.Client.Connected) { [void]$open.Add([int]$connection.Port) } } catch { }
@@ -3511,9 +3492,9 @@ $script:startLanScan = {
             }
             $name = ''
             try {
-                $dns = [System.Net.Dns]::BeginGetHostEntry($address, $null, $null)
-                if ($dns.AsyncWaitHandle.WaitOne(600)) {
-                    $hostEntry = [System.Net.Dns]::EndGetHostEntry($dns)
+                $dns = [System.Net.Dns]::GetHostEntryAsync($address)
+                if ($dns.Wait(700)) {
+                    $hostEntry = $dns.Result
                     if ($hostEntry -and $hostEntry.HostName) { $name = [string]$hostEntry.HostName }
                 }
             } catch { }
@@ -3535,12 +3516,12 @@ $btnScanCancel.Add_Click({ & $script:stopLanScan
 })
 
 $btnScanCopy.Add_Click({
-    try {
-        [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $script:lstScanner))
+    if (Copy-ListToClipboard -List $script:lstScanner) {
         $script:lblScanStatus.Text = 'Résultats copiés.'
         $script:lblScanStatus.ForeColor = $colOk
-    } catch {
+    } else {
         $script:lblScanStatus.Text = 'Copie impossible.'
+        $script:lblScanStatus.ForeColor = $colWarn
     }
 })
 
@@ -3650,9 +3631,7 @@ $script:finishLeakWatch = {
 
         $copy = New-Button -Text 'Copier le tableau' -X 14 -Y 458 -Width 190 -Back $colAccent
         $copy.Tag = $view
-        $copy.Add_Click({ param($sender, $eventArgs)
-            try { [System.Windows.Forms.Clipboard]::SetText((Get-ListeningText -List $sender.Tag)) } catch { }
-        })
+        $copy.Add_Click({ param($sender, $eventArgs) [void](Copy-ListToClipboard -List $sender.Tag) })
         $close = New-Button -Text 'Fermer' -X 214 -Y 458 -Width 120
         $close.Tag = $dialog
         $close.Add_Click({ param($sender, $eventArgs) $sender.Tag.Close() })
@@ -3701,9 +3680,7 @@ $btnLeakWatch.Add_Click({
 $updateSpeedtestTaskState = {
     try {
         $present = Get-SpeedtestTaskPresent
-        $script:updatingTaskState = $true
         $script:chkSpeedDaily.Checked = $present
-        $script:updatingTaskState = $false
         if ($present) {
             $script:lblSpeedTask.Text = 'Tâche planifiée : active'
             $script:lblSpeedTask.ForeColor = $colOk
@@ -3714,41 +3691,25 @@ $updateSpeedtestTaskState = {
     } catch { }
 }
 
-$btnSpeedSchedule.Add_Click({
-    $timeText = ([datetime]$script:dtpSpeedTime.Value).ToString('HH:mm')
-    if (Register-SpeedtestTask -Time $timeText) {
-        $script:lblSpeedTask.Text = "Test quotidien programmé à $timeText."
-        $script:lblSpeedTask.ForeColor = $colOk
-        & $updateSpeedtestTaskState
-    } else {
-        $script:lblSpeedTask.Text = 'Programmation impossible (droits ou Planificateur).'
-        $script:lblSpeedTask.ForeColor = $colWarn
-    }
-})
-
-$btnSpeedUnschedule.Add_Click({
-    if (Unregister-SpeedtestTask) {
-        $script:lblSpeedTask.Text = 'Tâche planifiée retirée.'
-        $script:lblSpeedTask.ForeColor = $colMuted
-        & $updateSpeedtestTaskState
-    } else {
-        $script:lblSpeedTask.Text = "Aucune tâche à retirer (ou refus du Planificateur)."
-        $script:lblSpeedTask.ForeColor = $colWarn
-    }
-})
-
-$chkSpeedDaily.Add_Click({
-    if ($script:updatingTaskState) { return }
+$scheduleSpeedtest = {
+    $ok = $false
     if ($script:chkSpeedDaily.Checked) {
         $timeText = ([datetime]$script:dtpSpeedTime.Value).ToString('HH:mm')
-        if (-not (Register-SpeedtestTask -Time $timeText)) {
-            $script:lblSpeedTask.Text = 'Programmation impossible.'
-            $script:lblSpeedTask.ForeColor = $colWarn
-        }
+        $ok = Register-SpeedtestTask -Time $timeText
     } else {
-        [void](Unregister-SpeedtestTask)
+        $ok = Unregister-SpeedtestTask
     }
     & $updateSpeedtestTaskState
+    if (-not $ok) {
+        $script:lblSpeedTask.Text = 'Le Planificateur a refusé la modification.'
+        $script:lblSpeedTask.ForeColor = $colWarn
+    }
+}
+
+$chkSpeedDaily.Add_Click({ & $scheduleSpeedtest })
+
+$dtpSpeedTime.Add_ValueChanged({
+    if ($script:chkSpeedDaily.Checked) { & $scheduleSpeedtest }
 })
 
 # ---------------------------------------------------------------------------
