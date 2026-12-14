@@ -8,7 +8,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>Outil-Memoire-Reseau</AssemblyName>
     <RootNamespace>OutilMemoireReseau</RootNamespace>
-    <ApplicationIcon></ApplicationIcon>
+    <ApplicationIcon>assets\Outil-Memoire-Reseau.ico</ApplicationIcon>
     <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
